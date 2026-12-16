@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Rotato</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>ROTATO</h1>
+    <span id="link" class="pill pill-bad">offline</span>
+  </header>
+
+  <div class="stopbar">
+    <button id="stop" class="btn-stop" title="Brake to standstill, then release the motors">STOP</button>
+    <button id="release" class="btn-release" title="Cut the torque now; the platform coasts">release</button>
+  </div>
+
+  <main>
+    <div id="fault" class="fault" hidden></div>
+
+    <!-- ------------------------------------------------------------ live -->
+    <section class="card live">
+      <svg id="dial" viewBox="-110 -110 220 220" aria-label="Platform angle">
+        <circle r="96" class="dial-face"/>
+        <g id="dial-ticks"></g>
+        <circle id="dial-target" r="7" cx="0" cy="-96" class="dial-target" visibility="hidden"/>
+        <line id="dial-needle" x1="0" y1="0" x2="0" y2="-84" class="dial-needle"/>
+        <circle r="5" class="dial-hub"/>
+      </svg>
+      <div class="stats">
+        <div><span class="label">Angle</span><span id="angle" class="value">–</span></div>
+        <div><span class="label">Speed</span><span id="speed" class="value">–</span><span id="rpm" class="sub"></span></div>
+        <div><span class="label">Torque</span><span id="torque" class="value">–</span></div>
+        <div><span class="label">Mode</span><span id="mode" class="value">–</span><span id="mode-sub" class="sub"></span></div>
+      </div>
+    </section>
+
+    <!-- ------------------------------------------------------------ control -->
+    <section class="card">
+      <div class="tabs" role="tablist">
+        <button data-tab="speed" class="active">Speed</button>
+        <button data-tab="angle">Angle</button>
+        <button data-tab="torque">Torque</button>
+        <button data-tab="program">Program</button>
+      </div>
+
+      <div class="tab" id="tab-speed">
+        <div class="slider-row">
+          <input type="range" id="speed-slider" class="slider" min="-45" max="45" step="0.5" value="0">
+          <input type="number" id="speed-input" step="0.5" value="0">
+          <span class="unit">deg/s</span>
+        </div>
+        <div class="row">
+          <button data-speed-step="-1">−1</button>
+          <button data-speed-zero>0</button>
+          <button data-speed-step="1">+1</button>
+        </div>
+        <p class="hint">Holds this speed using the angle sensor. Changes ramp at <em>accel</em>.
+          Stops if this page loses contact for a few seconds.</p>
+      </div>
+
+      <div class="tab" id="tab-angle" hidden>
+        <form id="goto" class="goto">
+          <label>Go to
+            <input type="number" id="goto-angle" min="0" max="360" step="0.1" value="0" required>
+            <span class="unit">°</span>
+          </label>
+          <div class="segmented" id="goto-dir">
+            <button type="button" data-dir="shortest" class="active">shortest</button>
+            <button type="button" data-dir="pos">+ way</button>
+            <button type="button" data-dir="neg">− way</button>
+          </div>
+          <button type="submit" class="primary">Go</button>
+        </form>
+        <div class="row moves">
+          <button data-move="-90">−90°</button>
+          <button data-move="-10">−10°</button>
+          <button data-move="-1">−1°</button>
+          <button data-move="1">+1°</button>
+          <button data-move="10">+10°</button>
+          <button data-move="90">+90°</button>
+        </div>
+        <p class="hint">Moves add up, also while a move is running. Once there the motors let go,
+          and push back if the platform is moved off by more than twice the tolerance.</p>
+        <div class="row"><button id="zero">Make the current angle 0°</button></div>
+      </div>
+
+      <div class="tab" id="tab-torque" hidden>
+        <div class="slider-row">
+          <input type="range" id="torque-slider" class="slider" min="-50" max="50" step="1" value="0">
+          <input type="number" id="torque-input" step="1" value="0">
+          <span class="unit">torque</span>
+        </div>
+        <div class="row"><button data-torque-zero>0</button></div>
+        <p class="hint">Open loop, no sensor involved: for commissioning. A <b>positive torque must
+          show a positive speed</b>; if it shows a negative one, flip <code>SENSOR_INVERT</code> in
+          config.h. The smallest torque that gets the platform moving is a good start for <em>ks</em>.</p>
+      </div>
+
+      <div class="tab" id="tab-program" hidden>
+        <p class="hint">Wait <em>delay</em>, spin at <em>speed</em> for <em>duration</em>, repeat
+          <em>cycles</em> times (0 = forever).</p>
+        <p class="program-status" id="program-status">–</p>
+        <form id="program" class="settings-form">
+          <label>Delay (s)
+            <input type="number" id="delay_s" min="0" step="1" required>
+            <span class="human" data-for="delay_s"></span>
+          </label>
+          <label>Duration (s)
+            <input type="number" id="duration_s" min="1" step="1" required>
+            <span class="human" data-for="duration_s"></span>
+          </label>
+          <label>Speed (deg/s)
+            <input type="number" id="prog_speed" step="0.5" required>
+          </label>
+          <label>Cycles
+            <input type="number" id="cycles" min="0" step="1" required>
+          </label>
+          <label class="check">
+            <input type="checkbox" id="autostart"> Start the program after power-on
+          </label>
+          <button type="submit" class="primary">Save program</button>
+        </form>
+        <div class="row">
+          <button id="program-start">Start program</button>
+          <button id="spin-now">Spin now</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ------------------------------------------------------------ chart -->
+    <section class="card">
+      <div class="card-head">
+        <h2>Live</h2>
+        <div class="row tight">
+          <button id="pause" class="small">pause</button>
+          <button id="csv" class="small">CSV</button>
+        </div>
+      </div>
+      <div class="chart-title">Speed, deg/s
+        <span class="legend">
+          <span class="key key-measured"></span>measured
+          <span class="key key-setpoint"></span>setpoint
+        </span>
+      </div>
+      <div class="chart-wrap"><canvas id="chart-speed" height="180"></canvas><div class="tooltip" hidden></div></div>
+      <div class="chart-title">Torque command</div>
+      <div class="chart-wrap"><canvas id="chart-torque" height="120"></canvas><div class="tooltip" hidden></div></div>
+      <p class="hint" id="terms">–</p>
+    </section>
+
+    <!-- ------------------------------------------------------------ tuning -->
+    <section class="card">
+      <div class="card-head">
+        <h2>Tuning</h2>
+        <button id="tuning-defaults" class="small">defaults</button>
+      </div>
+      <p class="hint">Applied immediately, saved a few seconds after the last change.
+        Speed loop: <code>torque = ks + kv·vref + kp·e + ki·∫e − kd·dv/dt</code>.</p>
+      <div id="tuning"></div>
+    </section>
+
+    <!-- ------------------------------------------------------------ status -->
+    <section class="card">
+      <h2>Status</h2>
+      <div id="sensor" class="board"></div>
+      <div id="boards" class="boards"></div>
+      <p class="meta">Wi-Fi <span id="wifi">–</span> · uptime <span id="uptime">–</span> ·
+        <a href="/update">firmware update</a></p>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

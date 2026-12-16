@@ -1,0 +1,7 @@
+{
+  "folders": [
+    { "name": "controller (ESP32-S3)", "path": "controller" },
+    { "name": "hoverboard-firmware (STM32)", "path": "hoverboard-firmware" },
+    { "name": "rotato", "path": "." }
+  ]
+}
