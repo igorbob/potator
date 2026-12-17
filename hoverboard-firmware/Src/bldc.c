@@ -78,6 +78,48 @@ static int16_t offsetrrC    = 2000;
 static int16_t offsetdcl    = 2000;
 static int16_t offsetdcr    = 2000;
 
+#ifdef FEEDBACK_EXTENDED
+// Rotato: hall-edge counters, one per wheel. 6 edges per electrical turn = 90 per wheel turn
+// (15 pole pairs). Counted up in the direction the motor model calls positive (the sign of
+// rtY_*.n_mot) and wrapping freely: the receiver only looks at differences.
+volatile uint16_t hallCntL   = 0;
+volatile uint16_t hallCntR   = 0;
+volatile uint8_t  hallErrCnt = 0;       // invalid hall states or skipped steps, both wheels (wraps)
+
+typedef struct {
+  uint8_t prevHall;                     // last hall state seen
+  int8_t  prevPos;                      // last valid position in the commutation sequence, -1 = none yet
+} HallTracker;
+static HallTracker hallTrackL = {0, -1};
+static HallTracker hallTrackR = {0, -1};
+
+// Hall state (A<<2 | B<<1 | C) to position in the sequence; 0 and 7 are invalid. Same table
+// (and direction convention) as vec_hallToPos in the motor model.
+static const int8_t hallToPos[8] = { -1, 2, 0, 1, 4, 3, 5, -1 };
+
+static inline void countHall(HallTracker *t, uint8_t hall, volatile uint16_t *cnt) {
+  if (hall == t->prevHall) return;      // nothing changed (the usual case at 16 kHz)
+  t->prevHall = hall;
+  const int8_t pos = hallToPos[hall];
+  if (pos < 0) {                        // invalid state (sensor fault or wiring): count it once
+    hallErrCnt++;
+    return;
+  }
+  if (t->prevPos >= 0) {
+    int8_t d = pos - t->prevPos;        // -5..5, wrap to -2..3
+    if (d > 3)  d -= 6;
+    if (d < -2) d += 6;
+    if (d == 3) {                       // half a turn missed: direction unknown, skip
+      hallErrCnt++;
+    } else {
+      if (d == 2 || d == -2) hallErrCnt++;  // one edge missed, direction still clear
+      *cnt += (uint16_t)d;              // d == 0 after a glitch through an invalid state
+    }
+  }
+  t->prevPos = pos;
+}
+#endif
+
 int16_t        batVoltage       = (400 * BAT_CELLS * BAT_CALIB_ADC) / BAT_CALIB_REAL_VOLTAGE;
 static int32_t batVoltageFixdt  = (400 * BAT_CELLS * BAT_CALIB_ADC) / BAT_CALIB_REAL_VOLTAGE << 16;  // Fixed-point filter output initialized at 400 V*100/cell = 4 V/cell converted to fixed-point
 
@@ -174,6 +216,9 @@ void DMA1_Channel1_IRQHandler(void) {
     uint8_t hall_ul = !(LEFT_HALL_U_PORT->IDR & LEFT_HALL_U_PIN);
     uint8_t hall_vl = !(LEFT_HALL_V_PORT->IDR & LEFT_HALL_V_PIN);
     uint8_t hall_wl = !(LEFT_HALL_W_PORT->IDR & LEFT_HALL_W_PIN);
+    #ifdef FEEDBACK_EXTENDED
+    countHall(&hallTrackL, (uint8_t)(hall_ul << 2 | hall_vl << 1 | hall_wl), &hallCntL);
+    #endif
 
     /* Set motor inputs here */
     rtU_Left.b_motEna     = enableFin;
@@ -212,6 +257,9 @@ void DMA1_Channel1_IRQHandler(void) {
     uint8_t hall_ur = !(RIGHT_HALL_U_PORT->IDR & RIGHT_HALL_U_PIN);
     uint8_t hall_vr = !(RIGHT_HALL_V_PORT->IDR & RIGHT_HALL_V_PIN);
     uint8_t hall_wr = !(RIGHT_HALL_W_PORT->IDR & RIGHT_HALL_W_PIN);
+    #ifdef FEEDBACK_EXTENDED
+    countHall(&hallTrackR, (uint8_t)(hall_ur << 2 | hall_vr << 1 | hall_wr), &hallCntR);
+    #endif
 
     /* Set motor inputs here */
     rtU_Right.b_motEna      = enableFin;

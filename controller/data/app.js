@@ -349,6 +349,8 @@ function renderStatus(st) {
     ? `${p.phase}${p.phase !== 'done' ? ', ' + fmtDuration(p.remaining_s) + ' left' : ''} · cycle ${p.cycles_done} / ${total === 0 ? '∞' : total ?? '?'}`
     : 'not running';
 
+  renderPosition(st.position);
+
   const s = st.sensor;
   $('sensor').className = 'board ' + (s.ok ? (s.magnet === 'ok' ? 'ok' : 'warn') : 'bad');
   $('sensor').innerHTML = `
@@ -356,12 +358,7 @@ function renderStatus(st) {
     <div>magnet ${s.magnet} · raw ${s.raw}</div>
     <div>read errors ${s.read_errors} · glitches ${s.glitches} · bus resets ${s.bus_resets}</div>`;
 
-  $('boards').innerHTML = st.boards.map((b) => `
-    <div class="board ${b.connected ? 'ok' : 'bad'}">
-      <div class="name">${b.name} · ${b.connected ? 'connected' : 'no link'} · ${b.baud} baud</div>
-      <div>${b.voltage.toFixed(1)} V · ${b.temp.toFixed(1)} °C</div>
-      <div>wheels L ${b.speed_l} / R ${b.speed_r} rpm · bad frames ${b.bad_frames}</div>
-    </div>`).join('');
+  $('boards').innerHTML = st.boards.map(renderBoard).join('');
 
   $('wifi').textContent = st.wifi + (st.rssi ? ` (${st.rssi} dBm)` : '');
   $('uptime').textContent = fmtDuration(st.uptime_s);
@@ -370,6 +367,74 @@ function renderStatus(st) {
   $('loop-timing').textContent = `max ${fmt(st.loop.max_gap_ms, 1)} ms` +
     (st.loop.late_steps ? ` · ${st.loop.late_steps} late` : '');
 }
+
+// Motor error codes of the hoverboard firmware (z_errCode bits).
+function motorError(code) {
+  const parts = [];
+  if (code & 1) parts.push('hall sensors not connected');
+  if (code & 2) parts.push('hall sensors shorted');
+  if (code & 4) parts.push("motor can't turn");
+  return parts.join(', ') || `error ${code}`;
+}
+
+function renderBoard(b) {
+  const problems = [];
+  if (b.connected && b.extended) {
+    if (b.err_l) problems.push('left motor: ' + motorError(b.err_l));
+    if (b.err_r) problems.push('right motor: ' + motorError(b.err_r));
+    if (b.cmd_timeout) problems.push('hears no commands (check the controller → board wire)');
+    else if (!b.enabled) problems.push('motors disabled');
+  }
+  const cls = !b.connected ? 'bad' : problems.length ? 'warn' : 'ok';
+  const extra = b.extended
+    ? `<div>current L ${fmt(b.current_l, 2)} / R ${fmt(b.current_r, 2)} A · hall errors ${b.hall_errors}</div>`
+    : (b.connected ? '<div>upstream firmware: no wheel counts (flash hoverboard-firmware/)</div>' : '');
+  return `
+    <div class="board ${cls}">
+      <div class="name">${b.name} · ${b.connected ? 'connected' : 'no link'} · ${b.baud} baud</div>
+      <div>${b.voltage.toFixed(1)} V · ${b.temp.toFixed(1)} °C</div>
+      <div>wheels L ${b.speed_l} / R ${b.speed_r} rpm · bad frames ${b.bad_frames}</div>
+      ${extra}
+      ${problems.map((p) => `<div><b>${p}</b></div>`).join('')}
+    </div>`;
+}
+
+const WHEEL_NAMES = ['HB1 L', 'HB1 R', 'HB2 L', 'HB2 R'];
+
+function renderPosition(p) {
+  const warn = $('warning');
+  const warnings = [];
+  if (p.source === 'wheels') warnings.push(`Running on wheel odometry: ${p.reason}.`);
+  if (p.heading_uncertain) warnings.push('Heading may be off by a few degrees: set the zero again when convenient.');
+  warn.hidden = warnings.length === 0;
+  warn.textContent = warnings.join(' ');
+
+  const learning = p.wheels.some((w) => !w.calibrated);
+  const el = $('odometry');
+  el.className = 'board ' + (p.source === 'sensor' ? (p.heading_uncertain ? 'warn' : 'ok') : p.source === 'wheels' ? 'warn' : 'bad');
+  const rows = p.wheels.map((w, i) => `
+    <tr><td>${WHEEL_NAMES[i]}</td>
+      <td>${w.calibrated ? w.ratio.toFixed(4) : (w.learned > 0 ? `learning ${Math.round(w.learned * 100)}%` : '–')}</td>
+      <td>${w.active ? fmt(w.deviation, 1) + '°' : '–'}</td>
+      <td>${w.slips}</td></tr>`).join('');
+  el.innerHTML = `
+    <div class="name">Position from ${p.source === 'none' ? 'NOTHING' : p.source === 'sensor' ? 'the angle sensor' : 'the wheels'}
+      ${p.blocked ? ' · BLOCKED' : ''}</div>
+    <div>belt slips ${p.belt_slips}${p.belt_slips ? ` (last ${fmt(p.last_correction, 1)}°)` : ''} ·
+      blocked ${p.blocked_events}× · wheel speed ${fmt(p.wheel_speed, 1)} deg/s</div>
+    ${p.event ? `<div>last: ${p.event} (${fmtDuration(p.event_age_s)} ago)</div>` : ''}
+    <table class="wheels">
+      <tr><th>wheel</th><th>deg/count</th><th>off by</th><th>slips</th></tr>
+      ${rows}
+    </table>
+    ${learning ? '<div class="sub">Wheels are learned while the platform turns on the sensor (half a turn each).</div>' : ''}`;
+}
+
+$('wheels-relearn').addEventListener('click', () => {
+  if (confirm('Forget the learned wheel ratios? They are learned again over the next half turn.')) {
+    send({ type: 'wheels_relearn' });
+  }
+});
 
 // ------------------------------------------------------------ tabs
 

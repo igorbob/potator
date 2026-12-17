@@ -6,6 +6,7 @@
 #include <ElegantOTA.h>
 #include <LittleFS.h>
 
+#include <algorithm>
 #include <atomic>
 
 #include "commands.h"
@@ -135,6 +136,8 @@ void handleMessage(const uint8_t* data, size_t len) {
     if (hasNumbers(doc, {"by"})) pushCommand(Command::Type::MoveBy, doc["by"].as<float>());
   } else if (strcmp(type, "zero") == 0) {
     pushCommand(Command::Type::SetZero);
+  } else if (strcmp(type, "wheels_relearn") == 0) {
+    pushCommand(Command::Type::RelearnWheels);
   } else if (strcmp(type, "tuning") == 0) {
     handleTuning(doc);
   } else if (strcmp(type, "tuning_defaults") == 0) {
@@ -235,9 +238,9 @@ void sendTelemetry(const View& v, uint32_t now) {
       buf, sizeof(buf),
       "{\"type\":\"t\",\"ms\":%lu,\"angle\":%.2f,\"pos\":%.2f,\"target\":%s,\"vel\":%.2f,"
       "\"vref\":%.2f,\"torque\":%d,\"p\":%.1f,\"i\":%.1f,\"d\":%.1f,\"ff\":%.1f,\"ok\":%s}",
-      (unsigned long)now, wrap360(v.position), v.position, target, v.sensor.velocity(),
+      (unsigned long)now, wrap360(v.position), v.position, target, v.odometry.velocity(),
       m.speedRef(), m.torque(), l.pTerm(), l.iTerm(), l.dTerm(), l.ffTerm(),
-      v.sensor.ok() ? "true" : "false");
+      v.odometry.ok() ? "true" : "false");
   if (n > 0 && n < (int)sizeof(buf)) ws.textAll(buf, n);
 }
 
@@ -284,6 +287,42 @@ void sendStatus(const View& v, uint32_t now) {
     o["voltage"] = rounded(fb.batVoltage / 100.0, 2);
     o["temp"] = rounded(fb.boardTemp / 10.0, 1);
     o["bad_frames"] = hb.badFrames();
+    o["extended"] = fb.extended;
+    if (fb.extended) {
+      o["current_l"] = rounded(fb.currL / 100.0, 2);
+      o["current_r"] = rounded(fb.currR / 100.0, 2);
+      o["err_l"] = fb.errL;
+      o["err_r"] = fb.errR;
+      o["enabled"] = fb.motorsEnabled;
+      o["cmd_timeout"] = fb.commandTimeout;
+      o["hall_errors"] = fb.hallErrors;
+    }
+  }
+
+  const Odometry& odo = v.odometry;
+  JsonObject pos = doc["position"].to<JsonObject>();
+  pos["source"] = Odometry::sourceName(odo.source());
+  pos["reason"] = Odometry::reasonName(odo.wheelsReason());
+  pos["heading_uncertain"] = odo.headingUncertain();
+  pos["belt_slips"] = odo.sensorSlips();
+  pos["last_correction"] = rounded(odo.lastCorrection(), 2);
+  pos["blocked"] = odo.blocked();
+  pos["blocked_events"] = odo.blockedEvents();
+  pos["wheel_speed"] = rounded(odo.wheelVelocity(), 2);
+  if (v.odoEvent[0] != '\0') {
+    pos["event"] = v.odoEvent;
+    pos["event_age_s"] = (now - v.odoEventMs) / 1000;
+  }
+  JsonArray wheels = pos["wheels"].to<JsonArray>();
+  for (size_t i = 0; i < Odometry::NUM_WHEELS; i++) {
+    const Odometry::WheelInfo w = odo.wheel(i);
+    JsonObject o = wheels.add<JsonObject>();
+    o["active"] = w.active;
+    o["calibrated"] = w.calibrated;
+    o["ratio"] = rounded(w.ratio, 4);
+    o["learned"] = rounded(std::min(1.0f, w.learnedDeg / config::ODO_CALIBRATED_DEG), 2);
+    o["deviation"] = rounded(w.deviation, 2);
+    o["slips"] = w.slips;
   }
 
   JsonObject timing = doc["loop"].to<JsonObject>();

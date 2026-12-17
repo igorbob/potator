@@ -48,6 +48,12 @@ struct Program {
   bool operator!=(const Program& o) const { return !(*this == o); }
 };
 
+// Learned wheel odometry ratios (platform degrees per hall count, 0 = not learned), in the
+// order of Odometry's wheels. Kept apart from Settings: they are learned, not set.
+struct WheelRatios {
+  float ratio[4];
+};
+
 struct Settings {
   Tuning tuning;
   Program program;
@@ -64,5 +70,9 @@ Settings load();
 
 // Save to NVS. Returns false on failure.
 bool save(const Settings& s);
+
+// Wheel ratios: all zero when none are stored.
+WheelRatios loadWheelRatios();
+bool saveWheelRatios(const WheelRatios& r);
 
 }  // namespace settings

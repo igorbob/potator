@@ -271,6 +271,7 @@ int16_t Motion::update(const Input& in) {
     stop();
   }
 
+  if (in.blocked && mode_ != Mode::Idle) trip(Fault::Blocked);
   checkRunaway(in);
 
   int16_t out = 0;
@@ -354,6 +355,8 @@ const char* Motion::faultName(Fault f) {
     case Fault::Overspeed: return "overspeed";
     case Fault::Direction:
       return "platform sped up against the motors: sensor direction wrong (SENSOR_INVERT) or pushed";
+    case Fault::Blocked:
+      return "wheels turn but the platform doesn't: blocked, or the magnet belt slips completely";
   }
   return "?";
 }

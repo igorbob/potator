@@ -21,8 +21,9 @@
 //
 // Safety:
 // - Speed and torque mode stop when no web client is heard from for MANUAL_WATCHDOG_MS.
-// - A sensor fault, overspeed, or the platform speeding up against the applied torque cuts
-//   the torque and goes to idle, with the reason in fault(). The next motion command clears it.
+// - A sensor fault, overspeed, the platform speeding up against the applied torque, or a
+//   blocked platform (wheels turning, platform not) cuts the torque and goes to idle, with the
+//   reason in fault(). The next motion command clears it.
 // - With no hoverboard connected, every mode pauses (zero torque, see paused()); it carries
 //   on from the measured speed when a board comes back.
 // - Commands with a non-finite value (NaN, inf) are refused.
@@ -30,7 +31,7 @@ class Motion {
  public:
   enum class Mode : uint8_t { Idle, Stopping, Speed, Angle, Torque, Program };
   enum class Phase : uint8_t { Waiting, Spinning, Done };
-  enum class Fault : uint8_t { None, Sensor, Overspeed, Direction };
+  enum class Fault : uint8_t { None, Sensor, Overspeed, Direction, Blocked };
   enum class Direction : uint8_t { Shortest, Positive, Negative };
 
   struct Input {
@@ -38,8 +39,9 @@ class Motion {
     float dt;              // seconds since the previous update
     double position;       // deg, continuous, zero offset applied
     float velocity;        // deg/s
-    bool sensorOk;
+    bool sensorOk;         // position and velocity are valid (angle sensor or wheel odometry)
     bool boardConnected;   // at least one hoverboard is connected
+    bool blocked;          // the wheels turn but the platform doesn't (Odometry::blocked)
   };
 
   void begin(const Tuning& tuning, const Program& program, uint32_t now);

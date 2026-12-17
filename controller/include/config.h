@@ -79,6 +79,71 @@ constexpr uint32_t SENSOR_STATUS_INTERVAL_MS = 250;
 // Upper bound for the velocity estimator bandwidth (stability at CONTROL_PERIOD_US).
 constexpr float    SENSOR_MAX_BANDWIDTH_HZ = 20.0f;
 
+// ---------------------------------------------------------------- wheel odometry
+// The hoverboards count hall edges per wheel (extended feedback, hoverboard-firmware/). That
+// gives four independent measures of how far the platform turned, next to the angle sensor.
+// They catch the magnet belt slipping, single wheels slipping and a blocked platform, and
+// take over when the sensor fails. See odometry.h.
+
+// Geometry, only for the first guess and a plausibility check: the ratio between wheel counts
+// and platform degrees is learned while the platform turns, per wheel.
+constexpr float WHEEL_DIAMETER_M     = 0.165f;  // 6.5"
+constexpr float WHEEL_TRACK_RADIUS_M = 0.285f;  // pivot to wheel contact (wheel centres 57 cm apart)
+// A learned ratio more than this factor away from the geometric one is rejected.
+constexpr float ODO_RATIO_TOLERANCE = 1.5f;
+
+// Learning: the sensor and each wheel are compared over windows of this much platform travel.
+constexpr float ODO_LEARN_WINDOW_DEG = 15.0f;
+// The ratio averages over about this much travel (older windows fade out).
+constexpr float ODO_LEARN_MEMORY_DEG = 1080.0f;
+// A wheel is used once it has been learned over this much travel.
+constexpr float ODO_CALIBRATED_DEG = 180.0f;
+// This many learning windows or slips in a row that disagree with a calibrated wheel: learn it
+// anew (a board or motor was swapped, or the stored ratio is wrong).
+constexpr uint8_t ODO_RELEARN_WINDOWS = 8;
+
+// Disagreement (deg) between a wheel, or the sensor, and the rest that counts as a slip.
+// One hall count is ~1.2 deg of platform, so this must stay well above that.
+constexpr float ODO_SLIP_DEG = 3.0f;
+// Wheels within this of each other agree.
+constexpr float ODO_AGREE_DEG = 2.0f;
+// For ODO_TRAVEL_WINDOW_DEG of travel after a belt slip, a disagreement above this is
+// corrected as well (the belt may still be creeping). Creep corrections adding up to
+// ODO_SLIP_DEG count as another slip.
+constexpr float ODO_CREEP_DEG = 2.0f;
+// Disagreements are measured over about this much recent travel; slower drift (scrubbing
+// tyres, a slightly-off ratio) is forgiven. Creep of the magnet belt slower than about
+// ODO_SLIP_DEG per this much travel can not be told from that.
+constexpr float ODO_TRAVEL_WINDOW_DEG = 90.0f;
+
+// The sensor slipping this many times within ODO_SLIP_STORM_MS: stop trusting it and run on
+// the wheels (heading marked uncertain).
+constexpr uint8_t  ODO_SLIP_STORM_COUNT = 3;
+constexpr uint32_t ODO_SLIP_STORM_MS    = 10000;
+// Back to the sensor after it has agreed with the wheels for this long and this much travel.
+constexpr uint32_t ODO_SENSOR_TRUST_MS  = 10000;
+constexpr float    ODO_SENSOR_TRUST_DEG = 30.0f;
+// At least this many working wheels to run on wheels alone.
+constexpr uint8_t ODO_MIN_WHEELS = 2;
+// Wheel counts older than this are not used (the board stopped sending).
+constexpr uint32_t ODO_WHEEL_MAX_AGE_MS = 100;
+// Upper bound for the wheel speed estimator bandwidth (wheel counts are coarse: ~1.2 deg).
+constexpr float ODO_MAX_BANDWIDTH_HZ = 3.0f;
+
+// Blocked: over the last ODO_BLOCKED_WINDOW_DEG of wheel travel, the wheels turned
+// ODO_BLOCKED_DEG while the sensor followed less than ODO_STUCK_SHARE of that (after 7-8 deg
+// of wheel travel). The platform is stuck and the wheels spin, or the magnet belt slips
+// (almost) completely; either way the motors are cut. While the wheels are faster than
+// ODO_STUCK_MIN_DPS and the sensor slower than ODO_STUCK_SHARE of that, no slip is decided.
+constexpr float ODO_BLOCKED_WINDOW_DEG = 6.0f;
+constexpr float ODO_BLOCKED_DEG        = 4.0f;
+constexpr float ODO_STUCK_SHARE        = 0.25f;
+constexpr float ODO_STUCK_MIN_DPS      = 2.0f;
+
+// Learned wheel ratios are saved to flash at most this often (and only when they changed).
+constexpr uint32_t ODO_SAVE_INTERVAL_MS = 10UL * 60UL * 1000UL;
+constexpr float    ODO_SAVE_CHANGE      = 0.005f;  // relative change worth saving
+
 // ---------------------------------------------------------------- motion
 // Below this speed the static-friction feedforward (tuning ks) is scaled down linearly,
 // so it does not chatter around standstill.
@@ -104,7 +169,7 @@ constexpr uint32_t MANUAL_WATCHDOG_MS = 5000;
 // When no hoverboard is connected, every mode pauses: zero torque, no integrator wind-up.
 // When a board comes back, the speed setpoint restarts from the measured speed and ramps
 // from there, so the platform does not jump. (Each board also cuts its own motors when it
-// hears no command for 0.8 s: SERIAL_TIMEOUT in hoverboard-firmware/.)
+// hears no command for 0.3 s: SERIAL_TIMEOUT in hoverboard-firmware/.)
 
 // The main loop is watched by the ESP32 task watchdog: if loop() does not return within 5 s
 // (CONFIG_ESP_TASK_WDT_TIMEOUT_S), the controller reboots. The hoverboards stop on their own

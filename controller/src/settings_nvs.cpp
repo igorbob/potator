@@ -13,8 +13,10 @@ constexpr const char* NVS_NAMESPACE = "rotato";
 constexpr const char* KEY_TUNING = "tuning";
 constexpr const char* KEY_PROGRAM = "program";
 constexpr const char* KEY_ZERO = "zero";
+constexpr const char* KEY_WHEELS = "wheels";
 constexpr uint8_t TUNING_VERSION = 1;
 constexpr uint8_t PROGRAM_VERSION = 2;  // 1 was the open-loop firmware (speed in torque units)
+constexpr uint8_t WHEELS_VERSION = 1;
 
 template <typename T>
 struct Blob {
@@ -65,6 +67,23 @@ bool save(const Settings& s) {
   bool ok = saveBlob(prefs, KEY_TUNING, TUNING_VERSION, s.tuning);
   ok &= saveBlob(prefs, KEY_PROGRAM, PROGRAM_VERSION, s.program);
   ok &= prefs.putDouble(KEY_ZERO, s.zeroOffset) > 0;
+  prefs.end();
+  return ok;
+}
+
+WheelRatios loadWheelRatios() {
+  WheelRatios r{};
+  Preferences prefs;
+  if (!prefs.begin(NVS_NAMESPACE, /*readOnly=*/true)) return r;
+  if (!loadBlob(prefs, KEY_WHEELS, WHEELS_VERSION, r)) r = WheelRatios{};
+  prefs.end();
+  return r;  // Odometry::setRatios checks the values
+}
+
+bool saveWheelRatios(const WheelRatios& r) {
+  Preferences prefs;
+  if (!prefs.begin(NVS_NAMESPACE, /*readOnly=*/false)) return false;
+  const bool ok = saveBlob(prefs, KEY_WHEELS, WHEELS_VERSION, r);
   prefs.end();
   return ok;
 }

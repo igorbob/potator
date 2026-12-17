@@ -17,6 +17,7 @@ struct Command {
     GoToAngle,       // value = angle in degrees, direction
     MoveBy,          // value = degrees
     SetZero,         // the current angle becomes 0
+    RelearnWheels,   // forget the learned wheel ratios
     SetTuning,       // tuning
     ResetTuning,     // back to the defaults
     SetProgram,      // program

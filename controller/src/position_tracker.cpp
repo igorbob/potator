@@ -1,6 +1,5 @@
 #include "position_tracker.h"
 
-#include <math.h>
 #include <stdlib.h>
 
 #include "config.h"
@@ -19,12 +18,6 @@ int32_t shortestDelta(uint16_t raw, uint16_t prev) {
 
 }  // namespace
 
-void PositionTracker::setBandwidth(float hz) {
-  const float w = 2.0f * static_cast<float>(M_PI) * hz;
-  observerKp_ = 2.0f * w;
-  observerKi_ = w * w;
-}
-
 bool PositionTracker::fresh(uint32_t nowMs) const {
   return started_ && nowMs - lastGoodMs_ <= config::SENSOR_FAULT_MS;
 }
@@ -41,8 +34,7 @@ void PositionTracker::restart(uint16_t raw, uint32_t nowMs) {
   lastRaw_ = raw;
   lastGoodMs_ = nowMs;
   glitchRun_ = 0;
-  posEst_ = position();
-  velEst_ = 0.0f;
+  observer_.reset(position());
 }
 
 void PositionTracker::update(uint32_t nowMs, float dt, const uint16_t* sample) {
@@ -71,11 +63,6 @@ void PositionTracker::update(uint32_t nowMs, float dt, const uint16_t* sample) {
 
   if (!started_) return;
 
-  // Predict, then correct with the measurement when there is one.
-  posEst_ += velEst_ * dt;
-  if (good) {
-    const float err = (float)(position() - posEst_);
-    posEst_ += observerKp_ * err * dt;
-    velEst_ += observerKi_ * err * dt;
-  }
+  const double measured = position();
+  observer_.update(dt, good ? &measured : nullptr);
 }

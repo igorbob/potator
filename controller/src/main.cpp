@@ -4,6 +4,8 @@
 //   angle_sensor      AS5600 on I2C -> position_tracker: multi-turn angle and speed
 //   hoverboard        one hoverboard mainboard over UART (baud rate auto-detect), wire
 //                     format in hoverboard_protocol
+//   odometry          wheel hall counts next to the sensor: belt/wheel slip, blocked platform,
+//                     runs on the wheels when the sensor fails
 //   control           speed loop (PID + feedforward), setpoint ramps, angle profile
 //   motion            modes (idle/stop/speed/angle/torque/program) -> torque command
 //   settings          tuning, spin program and zero offset; settings_nvs persists them
@@ -17,6 +19,8 @@
 #include <Wire.h>
 #include <esp_system.h>
 
+#include <stdarg.h>
+
 #include <algorithm>
 
 #include "angle_sensor.h"
@@ -25,6 +29,7 @@
 #include "hoverboard.h"
 #include "motion.h"
 #include "net.h"
+#include "odometry.h"
 #include "settings.h"
 #include "status_led.h"
 #include "util.h"
@@ -38,22 +43,43 @@ Hoverboard* const boards[] = {&hb1, &hb2};
 constexpr size_t NUM_BOARDS = sizeof(boards) / sizeof(boards[0]);
 
 AngleSensor sensor(Wire);
+Odometry odometry;
 Motion motion;
 Settings activeSettings;
+
+static_assert(sizeof(WheelRatios::ratio) / sizeof(float) == Odometry::NUM_WHEELS,
+              "one stored ratio per wheel");
+WheelRatios savedRatios{};
+uint32_t ratiosSavedMs = 0;
+
+// Last noteworthy odometry event, for the web UI (there is no USB while the platform spins).
+char odoEvent[96] = "";
+uint32_t odoEventMs = 0;
 
 uint32_t scheduledStepUs = 0;  // when the last control step was due
 uint32_t lastStepUs = 0;       // when the last control step actually ran
 web::LoopTiming timing;        // since the last status broadcast
 uint32_t lastTelemetryMs = 0;
 uint32_t lastStatusMs = 0;
+uint32_t lastRatioCheckMs = 0;
 bool settingsDirty = false;    // changed, not yet written to flash
 uint32_t settingsChangedMs = 0;
 const char* resetReason = "";
 
-double platformPosition() { return sensor.position() - activeSettings.zeroOffset; }
+double platformPosition() { return odometry.position() - activeSettings.zeroOffset; }
 
 web::View view() {
-  return {motion, sensor, boards, NUM_BOARDS, platformPosition(), timing, resetReason};
+  return {motion, sensor,   odometry,   boards,     NUM_BOARDS,
+          platformPosition(), timing, resetReason, odoEvent, odoEventMs};
+}
+
+void odometryEvent(uint32_t now, const char* fmt, ...) {
+  va_list args;
+  va_start(args, fmt);
+  vsnprintf(odoEvent, sizeof(odoEvent), fmt, args);
+  va_end(args);
+  odoEventMs = now;
+  Serial.printf("[odometry] %s\n", odoEvent);
 }
 
 const char* resetReasonName(esp_reset_reason_t r) {
@@ -86,6 +112,7 @@ void applyTuning(const Tuning& requested, uint32_t now) {
   activeSettings.tuning = t;
   motion.setTuning(t);
   sensor.setBandwidth(t.velBandwidthHz);
+  odometry.setBandwidth(t.velBandwidthHz);
   settingsChanged(now);
 }
 
@@ -118,19 +145,26 @@ void handleCommand(const Command& cmd, uint32_t now) {
       if (!motion.moveBy(cmd.value)) refused("move");
       break;
     case T::SetZero: {
-      if (!sensor.ok()) {
-        Serial.println("[main] zero: no sensor");
+      if (!odometry.ok()) {
+        Serial.println("[main] zero: no position (sensor and wheels)");
         break;
       }
       const double oldOffset = activeSettings.zeroOffset;
       // Only the angle within a turn matters; keeping the offset in [0, 360) keeps it small.
       // The platform then reads a whole number of turns, i.e. 0 degrees.
-      activeSettings.zeroOffset = util::wrap360(sensor.position());
+      activeSettings.zeroOffset = util::wrap360(odometry.position());
       motion.shiftPosition(activeSettings.zeroOffset - oldOffset);
+      odometry.clearHeadingUncertain();
       Serial.printf("[main] zero set (sensor at %.2f deg)\n", activeSettings.zeroOffset);
       settingsChanged(now);
       break;
     }
+    case T::RelearnWheels:
+      odometry.resetCalibration();
+      savedRatios = WheelRatios{};
+      settings::saveWheelRatios(savedRatios);
+      odometryEvent(now, "wheel ratios cleared, learning again");
+      break;
     case T::SetTuning:
       applyTuning(cmd.tuning, now);
       break;
@@ -168,10 +202,84 @@ bool anyBoardConnected(uint32_t now) {
   return false;
 }
 
+Odometry::Input odometryInput(uint32_t nowMs, float dt) {
+  Odometry::Input in;
+  in.nowMs = nowMs;
+  in.dt = dt;
+  in.sensorOk = sensor.ok();
+  in.sensorPos = sensor.position();
+  in.sensorVel = sensor.velocity();
+  const uint32_t nowUs = micros();
+  for (size_t b = 0; b < NUM_BOARDS; b++) {
+    const Hoverboard& hb = *boards[b];
+    const uint32_t ageUs = hb.feedbackAgeUs(nowUs);
+    const bool valid = hb.wheelCountsValid(nowMs) && ageUs <= config::ODO_WHEEL_MAX_AGE_MS * 1000UL;
+    for (uint8_t side = 0; side < 2; side++) {
+      Odometry::WheelInput& w = in.wheels[2 * b + side];
+      w.valid = valid;
+      w.count = hb.wheelCount(static_cast<Hoverboard::Side>(side));
+      w.ageS = ageUs / 1e6f;
+    }
+  }
+  return in;
+}
+
+// Apply what the odometry found: corrections go into the zero offset (saved like a manual
+// zero), and every change is reported.
+void applyOdometry(uint32_t now) {
+  static Odometry::Source lastSource = Odometry::Source::None;
+  static uint32_t lastSlips = 0;
+  static uint32_t lastBlocked = 0;
+  static uint32_t lastWheelSlips[Odometry::NUM_WHEELS] = {};
+  static const char* const wheelNames[Odometry::NUM_WHEELS] = {"HB1 left", "HB1 right",
+                                                               "HB2 left", "HB2 right"};
+
+  const double correction = odometry.takeOffsetCorrection();
+  if (correction != 0.0) {
+    // Not wrapped to [0, 360): the position must stay continuous for the motion control.
+    activeSettings.zeroOffset += correction;
+    settingsChanged(now);
+  }
+
+  if (odometry.sensorSlips() != lastSlips) {
+    lastSlips = odometry.sensorSlips();
+    odometryEvent(now, "magnet belt slipped %.1f deg, corrected (%lu so far)",
+                  odometry.lastCorrection(), (unsigned long)lastSlips);
+  }
+  if (odometry.blockedEvents() != lastBlocked) {
+    lastBlocked = odometry.blockedEvents();
+    odometryEvent(now, "wheels turn but the platform doesn't: motors cut");
+  }
+  for (size_t i = 0; i < Odometry::NUM_WHEELS; i++) {
+    const uint32_t slips = odometry.wheel(i).slips;
+    if (slips != lastWheelSlips[i]) {
+      lastWheelSlips[i] = slips;
+      odometryEvent(now, "%s wheel slipped (%lu so far)", wheelNames[i], (unsigned long)slips);
+    }
+  }
+  if (odometry.source() != lastSource) {
+    const Odometry::Source from = lastSource;
+    lastSource = odometry.source();
+    if (lastSource == Odometry::Source::Wheels) {
+      odometryEvent(now, "running on the wheels: %s",
+                    Odometry::reasonName(odometry.wheelsReason()));
+    } else if (lastSource == Odometry::Source::Sensor && from == Odometry::Source::Wheels) {
+      // Whole turns the sensor lost count of while away don't matter here.
+      odometryEvent(now, "back on the angle sensor (%.1f deg apart)",
+                    correction - 360.0 * round(correction / 360.0));
+    } else if (lastSource == Odometry::Source::None && from != Odometry::Source::None) {
+      odometryEvent(now, "no position: angle sensor lost and too few learned wheels");
+    }
+  }
+}
+
 void controlStep(uint32_t nowMs, float dt) {
   sensor.update(nowMs, dt);
-  const Motion::Input in{nowMs, dt, platformPosition(), sensor.velocity(), sensor.ok(),
-                         anyBoardConnected(nowMs)};
+  odometry.update(odometryInput(nowMs, dt));
+  applyOdometry(nowMs);
+
+  const Motion::Input in{nowMs,           dt, platformPosition(), odometry.velocity(),
+                         odometry.ok(),   anyBoardConnected(nowMs), odometry.blocked()};
   const bool wasPaused = motion.paused();
   const Motion::Fault before = motion.fault();
   const int16_t torque = motion.update(in);
@@ -197,6 +305,28 @@ void updateLeds(uint32_t now) {
   else if (connected == NUM_BOARDS) status_led::setRgb(R::AllConnected);
   else if (connected > 0) status_led::setRgb(R::SomeConnected);
   else status_led::setRgb(R::NoneConnected);
+}
+
+// Save learned wheel ratios: right away when a wheel is newly learned, otherwise only when
+// they drifted, and not often (flash wear).
+void saveWheelRatiosIfDue(uint32_t now) {
+  WheelRatios current{};
+  bool newlyLearned = false;
+  bool drifted = false;
+  for (size_t i = 0; i < Odometry::NUM_WHEELS; i++) {
+    const Odometry::WheelInfo w = odometry.wheel(i);
+    const float saved = savedRatios.ratio[i];
+    // A wheel being relearned keeps its stored ratio until it is learned again.
+    current.ratio[i] = w.calibrated ? w.ratio : saved;
+    if (!w.calibrated) continue;
+    if (saved == 0.0f) newlyLearned = true;
+    else if (fabsf(w.ratio - saved) > config::ODO_SAVE_CHANGE * fabsf(saved)) drifted = true;
+  }
+  if (!newlyLearned && !(drifted && now - ratiosSavedMs >= config::ODO_SAVE_INTERVAL_MS)) return;
+  ratiosSavedMs = now;
+  savedRatios = current;
+  Serial.println(settings::saveWheelRatios(current) ? "[main] wheel ratios saved"
+                                                    : "[main] wheel ratios save FAILED");
 }
 
 void scheduleControlStep() {
@@ -240,6 +370,9 @@ void setup() {
   activeSettings = settings::load();
   sensor.begin(config::SENSOR_SDA, config::SENSOR_SCL, config::SENSOR_I2C_HZ);
   sensor.setBandwidth(activeSettings.tuning.velBandwidthHz);
+  savedRatios = settings::loadWheelRatios();
+  odometry.setRatios(savedRatios.ratio);
+  odometry.setBandwidth(activeSettings.tuning.velBandwidthHz);
 
   commands::begin();
   net::begin();
@@ -277,6 +410,11 @@ void loop() {
       web::sendStatus(view(), now);
       timing = {};
     }
+  }
+
+  if (now - lastRatioCheckMs >= config::STATUS_BROADCAST_INTERVAL_MS) {
+    lastRatioCheckMs = now;
+    saveWheelRatiosIfDue(now);
   }
 
   if (settingsDirty && now - settingsChangedMs >= config::SETTINGS_SAVE_DELAY_MS) {

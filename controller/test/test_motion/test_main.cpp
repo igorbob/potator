@@ -6,6 +6,7 @@
 
 #include "config.h"
 #include "motion.h"
+#include "odometry.h"
 #include "position_tracker.h"
 
 void setUp() {}
@@ -19,7 +20,8 @@ constexpr float DT = STEP_MS / 1000.0f;
 // Motion fed with a hand-set sensor reading.
 struct Rig {
   Motion m;
-  Motion::Input in{1000, DT, 0.0, 0.0f, /*sensorOk=*/true, /*boardConnected=*/true};
+  Motion::Input in{1000, DT, 0.0, 0.0f, /*sensorOk=*/true, /*boardConnected=*/true,
+                   /*blocked=*/false};
 
   Rig() { m.begin(Tuning::defaults(), Program::defaults(), in.nowMs); }
 
@@ -50,6 +52,15 @@ struct Platform {
 
   PositionTracker tracker{360.0 / 4096};
   Motion m;
+
+  // Optional wheel odometry, wired up like main.cpp does it.
+  bool useOdometry = false;
+  Odometry odo;
+  bool sensorWorks = true;
+  bool stuck = false;        // platform blocked: the wheels spin on the spot
+  double wheelSpin = 0.0;    // travel the wheels made on the spot, deg of platform
+  double zero = 0.0;
+  int32_t counts[4] = {0, 0, 0, 0};
   uint32_t now = 1000;
   int16_t lastTorque = 0;
   int16_t maxTorque = 0;     // largest |torque| since resetStats()
@@ -57,6 +68,9 @@ struct Platform {
 
   explicit Platform(const Tuning& t = Tuning::defaults()) {
     tracker.setBandwidth(t.velBandwidthHz);
+    odo.setBandwidth(t.velBandwidthHz);
+    const float ratios[4] = {1.16f, -1.16f, 1.15f, -1.17f};
+    odo.setRatios(ratios);
     m.begin(t, Program::defaults(), now);
     step();  // first sensor reading
   }
@@ -65,6 +79,11 @@ struct Platform {
     const float cmd = boardsConnected ? torque : 0.0f;
     applied += (cmd - applied) * DT / boardLag;
     const double drive = gain * applied;
+    if (stuck) {
+      vel = 0.0;
+      wheelSpin += 0.2 * applied * DT;  // spinning tyres
+      return;
+    }
     if (fabs(vel) < 1e-3 && fabs(drive) <= coulomb) {
       vel = 0.0;  // stuck
       return;
@@ -81,9 +100,31 @@ struct Platform {
     double turns = pos / 360.0;
     double frac = turns - floor(turns);
     uint16_t raw = static_cast<uint16_t>(frac * 4096) % 4096;
-    tracker.update(now, DT, &raw);
-    const Motion::Input in{now, DT, tracker.position(), tracker.velocity(), tracker.fresh(now),
-                           boardsConnected};
+    tracker.update(now, DT, sensorWorks ? &raw : nullptr);
+    if (useOdometry) {
+      const double ratios[4] = {1.16, -1.16, 1.15, -1.17};
+      if (now % 10 == 0) {
+        for (int i = 0; i < 4; i++) counts[i] = (int32_t)floor((pos + wheelSpin) / ratios[i]);
+      }
+      Odometry::Input oi;
+      oi.nowMs = now;
+      oi.dt = DT;
+      oi.sensorOk = tracker.fresh(now);
+      oi.sensorPos = tracker.position();
+      oi.sensorVel = tracker.velocity();
+      for (int i = 0; i < 4; i++) {
+        oi.wheels[i].valid = boardsConnected;
+        oi.wheels[i].count = counts[i];
+        oi.wheels[i].ageS = 0.005f;
+      }
+      odo.update(oi);
+      zero += odo.takeOffsetCorrection();
+    }
+    const Motion::Input in = useOdometry
+        ? Motion::Input{now, DT, odo.position() - zero, odo.velocity(), odo.ok(), boardsConnected,
+                        odo.blocked()}
+        : Motion::Input{now, DT, tracker.position(), tracker.velocity(), tracker.fresh(now),
+                        boardsConnected, /*blocked=*/false};
     lastTorque = m.update(in);
     if (abs(lastTorque) > maxTorque) maxTorque = abs(lastTorque);
     if (fabs(vel) > maxVel) maxVel = fabs(vel);
@@ -193,6 +234,23 @@ void test_overspeed_trips() {
   r.in.velocity = Tuning::defaults().tripSpeed + 1.0f;
   TEST_ASSERT_EQUAL_INT16(0, r.step());
   TEST_ASSERT_EQUAL(Motion::Fault::Overspeed, r.m.fault());
+}
+
+void test_blocked_platform_trips() {
+  Rig r;
+  r.m.setTorque(30.0f, r.in.nowMs);  // also in open-loop torque mode
+  TEST_ASSERT_EQUAL_INT16(30, r.step());
+  r.in.blocked = true;
+  TEST_ASSERT_EQUAL_INT16(0, r.step());
+  TEST_ASSERT_EQUAL(Motion::Fault::Blocked, r.m.fault());
+  TEST_ASSERT_EQUAL(Motion::Mode::Idle, r.m.mode());
+  // Idle stays idle while the flag is still up; a new command clears the fault.
+  r.step(5);
+  TEST_ASSERT_EQUAL(Motion::Mode::Idle, r.m.mode());
+  r.in.blocked = false;
+  r.m.setSpeed(5.0f, r.in.nowMs);
+  r.step();
+  TEST_ASSERT_EQUAL(Motion::Fault::None, r.m.fault());
 }
 
 void test_speeding_up_against_the_torque_trips() {
@@ -368,7 +426,7 @@ void test_autostart_program_runs_without_boards_at_boot() {
   Program p = Program::defaults();
   p.autostart = true;
   m.begin(Tuning::defaults(), p, 0);
-  Motion::Input in{0, DT, 0.0, 0.0f, true, false};
+  Motion::Input in{0, DT, 0.0, 0.0f, true, false, false};
   for (int i = 0; i < 200; i++) {
     in.nowMs += STEP_MS;
     TEST_ASSERT_EQUAL_INT16(0, m.update(in));
@@ -436,6 +494,39 @@ void test_sim_wrong_sensor_direction_trips() {
   TEST_ASSERT_TRUE(p.maxVel < 20.0);
 }
 
+void test_sim_speed_holds_on_the_wheels_when_the_sensor_fails() {
+  Platform p;
+  p.useOdometry = true;
+  p.m.setSpeed(20.0f, p.now);
+  p.runMsWithClient(8000);
+  p.sensorWorks = false;
+  p.runMsWithClient(10000);
+  TEST_ASSERT_TRUE(p.odo.source() == Odometry::Source::Wheels);
+  TEST_ASSERT_EQUAL(Motion::Fault::None, p.m.fault());
+  TEST_ASSERT_EQUAL(Motion::Mode::Speed, p.m.mode());
+  TEST_ASSERT_FLOAT_WITHIN(2.0, 20.0, p.vel);
+  // And an angle move still arrives, on the wheels alone (to within a hall count or two).
+  p.m.stop();
+  p.runMs(4000);
+  const double start = p.pos;
+  TEST_ASSERT_TRUE(p.m.moveBy(45.0f));
+  p.runMs(15000);
+  TEST_ASSERT_TRUE(p.m.atTarget());
+  TEST_ASSERT_FLOAT_WITHIN(3.0, 45.0, p.pos - start);
+}
+
+void test_sim_blocked_platform_cuts_the_motors() {
+  Platform p;
+  p.useOdometry = true;
+  p.m.setSpeed(20.0f, p.now);
+  p.runMsWithClient(6000);
+  p.stuck = true;  // something jams the platform; the speed loop pushes harder
+  p.runMsWithClient(4000);
+  TEST_ASSERT_EQUAL(Motion::Fault::Blocked, p.m.fault());
+  TEST_ASSERT_EQUAL_INT16(0, p.lastTorque);
+  TEST_ASSERT_EQUAL(0, p.odo.sensorSlips());  // not mistaken for the belt
+}
+
 void test_sim_board_link_loss_resumes_gently() {
   Platform p;
   p.m.setSpeed(20.0f, p.now);
@@ -464,6 +555,7 @@ int main() {
   RUN_TEST(test_sensor_loss_trips_closed_loop);
   RUN_TEST(test_torque_mode_needs_no_sensor);
   RUN_TEST(test_overspeed_trips);
+  RUN_TEST(test_blocked_platform_trips);
   RUN_TEST(test_speeding_up_against_the_torque_trips);
   RUN_TEST(test_braking_against_the_torque_does_not_trip);
   RUN_TEST(test_speeding_up_again_after_slowing_down_trips);
@@ -483,6 +575,8 @@ int main() {
   RUN_TEST(test_sim_angle_move_arrives_and_lets_go);
   RUN_TEST(test_sim_stop_brakes_to_standstill);
   RUN_TEST(test_sim_wrong_sensor_direction_trips);
+  RUN_TEST(test_sim_speed_holds_on_the_wheels_when_the_sensor_fails);
+  RUN_TEST(test_sim_blocked_platform_cuts_the_motors);
   RUN_TEST(test_sim_board_link_loss_resumes_gently);
   return UNITY_END();
 }

@@ -26,6 +26,28 @@ FeedbackFrame sampleFeedback() {
   return f;
 }
 
+FeedbackFrameExt sampleExt() {
+  FeedbackFrameExt f;
+  f.start = START_FRAME_EXT;
+  f.cmd1 = 200;
+  f.cmd2 = -200;
+  f.speedR = 40;
+  f.speedL = -41;
+  f.hallR = 65530;
+  f.hallL = 12;
+  f.currR = 250;
+  f.currL = -310;
+  f.batVoltage = 3598;
+  f.boardTemp = 301;
+  f.motorErr = 0x0400;  // right motor: error 4
+  f.status = 0x0301;    // enabled, no timeout, 3 hall errors
+  f.checksum = checksumOf(f);
+  return f;
+}
+
+template <typename Frame>
+int pushFrame(FeedbackParser& p, const Frame& f);
+
 // Push bytes; returns how many complete valid frames they produced.
 int pushAll(FeedbackParser& p, const uint8_t* data, size_t len) {
   int frames = 0;
@@ -33,7 +55,8 @@ int pushAll(FeedbackParser& p, const uint8_t* data, size_t len) {
   return frames;
 }
 
-int pushFrame(FeedbackParser& p, const FeedbackFrame& f) {
+template <typename Frame>
+int pushFrame(FeedbackParser& p, const Frame& f) {
   return pushAll(p, reinterpret_cast<const uint8_t*>(&f), sizeof(f));
 }
 
@@ -42,6 +65,7 @@ int pushFrame(FeedbackParser& p, const FeedbackFrame& f) {
 void test_frame_sizes_match_the_firmware() {
   TEST_ASSERT_EQUAL(8, sizeof(CommandFrame));
   TEST_ASSERT_EQUAL(18, sizeof(FeedbackFrame));
+  TEST_ASSERT_EQUAL(28, sizeof(FeedbackFrameExt));  // SerialFeedbackExt in main.c
 }
 
 void test_command_encoding() {
@@ -56,8 +80,8 @@ void test_command_encoding() {
 void test_parses_a_valid_frame() {
   FeedbackParser p;
   TEST_ASSERT_EQUAL(1, pushFrame(p, sampleFeedback()));
-  TEST_ASSERT_EQUAL_INT16(3612, p.frame().batVoltage);
-  TEST_ASSERT_EQUAL_INT16(-35, p.frame().speedR);
+  TEST_ASSERT_EQUAL_INT16(3612, p.feedback().batVoltage);
+  TEST_ASSERT_EQUAL_INT16(-35, p.feedback().speedR);
   TEST_ASSERT_EQUAL_UINT32(0, p.badFrames());
 }
 
@@ -78,6 +102,49 @@ void test_skips_garbage_and_resyncs_mid_frame() {
   const FeedbackFrame f = sampleFeedback();
   TEST_ASSERT_EQUAL(0, pushAll(p, reinterpret_cast<const uint8_t*>(&f), 9));
   TEST_ASSERT_EQUAL(1, pushFrame(p, f));
+}
+
+void test_parses_an_extended_frame() {
+  FeedbackParser p;
+  TEST_ASSERT_EQUAL(1, pushFrame(p, sampleExt()));
+  const Feedback& f = p.feedback();
+  TEST_ASSERT_TRUE(f.extended);
+  TEST_ASSERT_EQUAL_INT16(-41, f.speedL);
+  TEST_ASSERT_EQUAL_UINT16(65530, f.hallR);
+  TEST_ASSERT_EQUAL_UINT16(12, f.hallL);
+  TEST_ASSERT_EQUAL_INT16(-310, f.currL);
+  TEST_ASSERT_EQUAL_INT16(3598, f.batVoltage);
+  TEST_ASSERT_EQUAL_UINT8(0, f.errL);
+  TEST_ASSERT_EQUAL_UINT8(4, f.errR);
+  TEST_ASSERT_TRUE(f.motorsEnabled);
+  TEST_ASSERT_FALSE(f.commandTimeout);
+  TEST_ASSERT_EQUAL_UINT8(3, f.hallErrors);
+}
+
+void test_mixed_frame_kinds() {
+  // A board reflashed while the controller runs: upstream frames, then extended ones.
+  FeedbackParser p;
+  TEST_ASSERT_EQUAL(1, pushFrame(p, sampleFeedback()));
+  TEST_ASSERT_FALSE(p.feedback().extended);
+  TEST_ASSERT_EQUAL(1, pushFrame(p, sampleExt()));
+  TEST_ASSERT_TRUE(p.feedback().extended);
+  TEST_ASSERT_EQUAL(1, pushFrame(p, sampleFeedback()));
+  TEST_ASSERT_FALSE(p.feedback().extended);
+  TEST_ASSERT_EQUAL_UINT32(0, p.badFrames());
+}
+
+void test_rejects_a_bad_extended_checksum() {
+  FeedbackParser p;
+  FeedbackFrameExt f = sampleExt();
+  f.hallL++;
+  TEST_ASSERT_EQUAL(0, pushFrame(p, f));
+  TEST_ASSERT_EQUAL_UINT32(1, p.badFrames());
+}
+
+void test_counter_delta_wraps() {
+  TEST_ASSERT_EQUAL_INT16(10, counterDelta(4, 65530));
+  TEST_ASSERT_EQUAL_INT16(-10, counterDelta(65530, 4));
+  TEST_ASSERT_EQUAL_INT16(0, counterDelta(777, 777));
 }
 
 void test_back_to_back_frames() {
@@ -105,6 +172,10 @@ int main() {
   RUN_TEST(test_parses_a_valid_frame);
   RUN_TEST(test_rejects_a_bad_checksum);
   RUN_TEST(test_skips_garbage_and_resyncs_mid_frame);
+  RUN_TEST(test_parses_an_extended_frame);
+  RUN_TEST(test_mixed_frame_kinds);
+  RUN_TEST(test_rejects_a_bad_extended_checksum);
+  RUN_TEST(test_counter_delta_wraps);
   RUN_TEST(test_back_to_back_frames);
   RUN_TEST(test_reset_drops_a_partial_frame);
   return UNITY_END();

@@ -5,6 +5,7 @@
 #include "angle_sensor.h"
 #include "hoverboard.h"
 #include "motion.h"
+#include "odometry.h"
 #include "settings.h"
 
 // HTTP server: static web UI from LittleFS, a WebSocket at /ws for control and
@@ -19,6 +20,7 @@
 //   {"type":"goto","angle":a,"dir":"shortest"|"pos"|"neg"}
 //   {"type":"move","by":deg}                       relative angle move
 //   {"type":"zero"}                                the current angle becomes 0
+//   {"type":"wheels_relearn"}                      forget the learned wheel ratios
 //   {"type":"tuning","kp":..,"ki":..,"kd":..,"ks":..,"kv":..,"torque_max":..,"vel_bw":..,
 //            "max_speed":..,"accel":..,"brake_decel":..,"pos_kp":..,"pos_tol":..,"trip_speed":..}
 //   {"type":"tuning_defaults"}
@@ -42,11 +44,14 @@ struct LoopTiming {
 struct View {
   const Motion& motion;
   const AngleSensor& sensor;
+  const Odometry& odometry;
   Hoverboard* const* boards;
   size_t numBoards;
   double position;  // deg, zero offset applied
   LoopTiming timing;
   const char* resetReason;  // why the controller last restarted
+  const char* odoEvent;     // last odometry event ("" = none yet)
+  uint32_t odoEventMs;
 };
 
 void begin();

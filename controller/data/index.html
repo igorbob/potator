@@ -19,6 +19,7 @@
 
   <main>
     <div id="fault" class="fault" hidden></div>
+    <div id="warning" class="warning" hidden></div>
 
     <!-- ------------------------------------------------------------ live -->
     <section class="card live">
@@ -166,7 +167,10 @@
     <section class="card">
       <h2>Status</h2>
       <div id="sensor" class="board"></div>
+      <div id="odometry" class="board"></div>
       <div id="boards" class="boards"></div>
+      <div class="row"><button id="wheels-relearn"
+        title="Forget the learned wheel ratios and learn them again while the platform turns">Relearn wheel ratios</button></div>
       <p class="meta">Wi-Fi <span id="wifi">–</span> · uptime <span id="uptime">–</span>
         (last reset: <span id="reset-reason">–</span>) · control loop <span id="loop-timing">–</span> ·
         <a href="/update">firmware update</a></p>

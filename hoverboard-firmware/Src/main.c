@@ -128,7 +128,41 @@ typedef struct{
   uint16_t  cmdLed;
   uint16_t  checksum;
 } SerialFeedback;
+#ifndef FEEDBACK_EXTENDED
 static SerialFeedback Feedback;
+#endif
+#endif
+#ifdef FEEDBACK_EXTENDED
+// Rotato: extended feedback frame, sent instead of SerialFeedback. All fields 16 bit, little
+// endian; checksum = XOR of all preceding 16-bit words. Keep in step with
+// controller/src/hoverboard_protocol.h.
+typedef struct{
+  uint16_t  start;          // SERIAL_START_FRAME_EXT
+  int16_t   cmd1;           // commands as received (0 while timed out)
+  int16_t   cmd2;
+  int16_t   speedR_meas;    // [rpm]
+  int16_t   speedL_meas;    // [rpm]
+  uint16_t  hallCntR;       // hall edges, 90 per wheel turn, wrapping, same sign as speed
+  uint16_t  hallCntL;
+  int16_t   currR;          // DC link current [A * 100]
+  int16_t   currL;
+  int16_t   batVoltage;     // [V * 100]
+  int16_t   boardTemp;      // [degC * 10]
+  uint16_t  motorErr;       // low byte: left z_errCode, high byte: right z_errCode
+  uint16_t  status;         // bit 0: motors enabled, bit 1: serial command timeout; high byte: hall error count
+  uint16_t  checksum;
+} SerialFeedbackExt;
+typedef char SerialFeedbackExt_must_be_28_bytes[(sizeof(SerialFeedbackExt) == 28) ? 1 : -1];
+static SerialFeedbackExt FeedbackExt;
+extern volatile uint16_t hallCntL;
+extern volatile uint16_t hallCntR;
+extern volatile uint8_t  hallErrCnt;
+
+static uint16_t checksumWords(const uint16_t *words, uint16_t count) {
+  uint16_t sum = 0;
+  for (uint16_t i = 0; i < count; i++) sum ^= words[i];
+  return sum;
+}
 #endif
 #if defined(FEEDBACK_SERIAL_USART2)
 static uint8_t sideboard_leds_L;
@@ -507,7 +541,35 @@ int main(void) {
     #endif
 
     // ####### FEEDBACK SERIAL OUT #######
-    #if defined(FEEDBACK_SERIAL_USART2) || defined(FEEDBACK_SERIAL_USART3)
+    #if defined(FEEDBACK_EXTENDED) && (defined(FEEDBACK_SERIAL_USART2) || defined(FEEDBACK_SERIAL_USART3))
+      if (main_loop_counter % 2 == 0) {    // Send data periodically every 10 ms
+        FeedbackExt.start       = (uint16_t)SERIAL_START_FRAME_EXT;
+        FeedbackExt.cmd1        = (int16_t)input1[inIdx].cmd;
+        FeedbackExt.cmd2        = (int16_t)input2[inIdx].cmd;
+        FeedbackExt.speedR_meas = (int16_t)rtY_Right.n_mot;
+        FeedbackExt.speedL_meas = (int16_t)rtY_Left.n_mot;
+        FeedbackExt.hallCntR    = hallCntR;
+        FeedbackExt.hallCntL    = hallCntL;
+        FeedbackExt.currR       = right_dc_curr;
+        FeedbackExt.currL       = left_dc_curr;
+        FeedbackExt.batVoltage  = (int16_t)batVoltageCalib;
+        FeedbackExt.boardTemp   = (int16_t)board_temp_deg_c;
+        FeedbackExt.motorErr    = (uint16_t)(rtY_Left.z_errCode | (rtY_Right.z_errCode << 8));
+        FeedbackExt.status      = (uint16_t)((enable ? 1 : 0) | (timeoutFlgSerial ? 2 : 0) | (hallErrCnt << 8));
+        FeedbackExt.checksum    = checksumWords((const uint16_t *)&FeedbackExt, sizeof(FeedbackExt) / 2 - 1);
+
+        #if defined(FEEDBACK_SERIAL_USART2)
+          if(__HAL_DMA_GET_COUNTER(huart2.hdmatx) == 0) {
+            HAL_UART_Transmit_DMA(&huart2, (uint8_t *)&FeedbackExt, sizeof(FeedbackExt));
+          }
+        #endif
+        #if defined(FEEDBACK_SERIAL_USART3)
+          if(__HAL_DMA_GET_COUNTER(huart3.hdmatx) == 0) {
+            HAL_UART_Transmit_DMA(&huart3, (uint8_t *)&FeedbackExt, sizeof(FeedbackExt));
+          }
+        #endif
+      }
+    #elif defined(FEEDBACK_SERIAL_USART2) || defined(FEEDBACK_SERIAL_USART3)
       if (main_loop_counter % 2 == 0) {    // Send data periodically every 10 ms
         Feedback.start	        = (uint16_t)SERIAL_START_FRAME;
         Feedback.cmd1           = (int16_t)input1[inIdx].cmd;
@@ -557,7 +619,7 @@ int main(void) {
       beepCount(1, 24, 1);
     } else if (timeoutFlgADC) {                                                                       // 2 beeps (low pitch): ADC timeout
       beepCount(2, 24, 1);
-    } else if (timeoutFlgSerial) {                                                                    // 3 beeps (low pitch): Serial timeout
+    } else if (timeoutFlgSerial && SERIAL_TIMEOUT_BEEP) {                                             // 3 beeps (low pitch): Serial timeout
       beepCount(3, 24, 1);
     } else if (timeoutFlgGen) {                                                                       // 4 beeps (low pitch): General timeout (PPM, PWM, Nunchuk)
       beepCount(4, 24, 1);
@@ -576,6 +638,12 @@ int main(void) {
     }
 
 
+    // ####### BOARD LED #######
+    // Rotato: blink (~1 Hz) while no valid serial command arrives, steady on otherwise.
+    #if defined(VARIANT_USART) && !SERIAL_TIMEOUT_BEEP
+      HAL_GPIO_WritePin(LED_PORT, LED_PIN, (timeoutFlgSerial && (main_loop_counter / 100) % 2) ? GPIO_PIN_RESET : GPIO_PIN_SET);
+    #endif
+
     inactivity_timeout_counter++;
 
     // ####### INACTIVITY TIMEOUT #######
@@ -590,7 +658,8 @@ int main(void) {
       }
     #endif
 
-    if (inactivity_timeout_counter > (INACTIVITY_TIMEOUT * 60 * 1000) / (DELAY_IN_MAIN_LOOP + 1)) {  // rest of main loop needs maybe 1ms
+    if (INACTIVITY_TIMEOUT > 0 &&
+        inactivity_timeout_counter > (INACTIVITY_TIMEOUT * 60 * 1000) / (DELAY_IN_MAIN_LOOP + 1)) {  // rest of main loop needs maybe 1ms
       #if defined(DEBUG_SERIAL_USART2) || defined(DEBUG_SERIAL_USART3)
         printf("Powering off, wheels were inactive for too long\r\n");
       #endif

@@ -154,7 +154,9 @@
 // Limitation settings
 #define I_MOT_MAX       15              // [A] Maximum single motor current limit
 #define I_DC_MAX        17              // [A] Maximum stage2 DC Link current limit for Commutation and Sinusoidal types (This is the final current protection. Above this value, current chopping is applied. To avoid this make sure that I_DC_MAX = I_MOT_MAX + 2A)
-#define N_MOT_MAX       1000            // [rpm] Maximum motor speed limit
+#define N_MOT_MAX       200             // [rpm] Maximum motor speed limit. Rotato: 200 wheel rpm ~ 350 deg/s of platform (6.5" wheels on a 28.5 cm
+                                        // radius), 2x the controller's SPEED_LIMIT_DPS. A last line of defence if the controller ever runs away.
+                                        // Raise it together with SPEED_LIMIT_DPS. Upstream default: 1000
 
 // Field Weakening / Phase Advance
 #define FIELD_WEAK_ENA  0               // [-] Field Weakening / Phase Advance enable flag: 0 = Disabled (default), 1 = Enabled
@@ -174,7 +176,8 @@
 
 // ############################## DEFAULT SETTINGS ############################
 // Default settings will be applied at the end of this config file if not set before
-#define INACTIVITY_TIMEOUT        999       // Minutes of not driving until poweroff. it is not very precise.
+#define INACTIVITY_TIMEOUT        0         // Minutes of not driving until poweroff. it is not very precise. 0 = never (Rotato: the platform
+                                            // may sit idle for hours in a spin program, and a powered-off board needs its button pressed)
 #define BEEPS_BACKWARD            0       // 0 or 1
 #define ADC_MARGIN                100     // ADC input margin applied on the raw ADC min and max to make sure the MIN and MAX values are reached even in the presence of noise
 #define ADC_PROTECT_TIMEOUT       100     // ADC Protection: number of wrong / missing input commands before safety state is taken
@@ -335,6 +338,16 @@
   #define TANK_STEERING              // use for tank steering, each input controls each wheel 
   // #define SUPPORT_BUTTONS_LEFT       // use left sensor board cable for button inputs.  Disable DEBUG_SERIAL_USART2!
   // #define SUPPORT_BUTTONS_RIGHT      // use right sensor board cable for button inputs. Disable DEBUG_SERIAL_USART3!
+
+  // ---- Rotato (rotating platform) additions
+  // Extended feedback frame (start word 0xABCE instead of 0xABCD) with a hall-edge counter per
+  // wheel, DC currents, motor error codes and status bits. See SerialFeedbackExt in main.c; the
+  // controller (controller/src/hoverboard_protocol.h) accepts both frames.
+  #define FEEDBACK_EXTENDED
+  #define SERIAL_START_FRAME_EXT  0xABCE
+  // Beep while no valid serial command arrives (upstream: 3 beeps, repeating). The board LED
+  // blinks instead, so a missing controller is still visible on the board.
+  #define SERIAL_TIMEOUT_BEEP     0
 #endif
 // ######################## END OF VARIANT_USART SETTINGS #########################
 
@@ -639,7 +652,8 @@
     defined(FEEDBACK_SERIAL_USART3) || defined(CONTROL_SERIAL_USART3) || defined(DEBUG_SERIAL_USART3) || defined(SIDEBOARD_SERIAL_USART3)
   #define SERIAL_START_FRAME      0xABCD                  // [-] Start frame definition for serial commands
   #define SERIAL_BUFFER_SIZE      64                      // [bytes] Size of Serial Rx buffer. Make sure it is always larger than the structure size
-  #define SERIAL_TIMEOUT          160                     // [-] Serial timeout duration for the received data. 160 ~= 0.8 sec. Calculation: 0.8 sec / 0.005 sec
+  #define SERIAL_TIMEOUT          60                      // [-] Serial timeout duration for the received data. 60 ~= 0.3 sec. Calculation: 0.3 sec / 0.005 sec
+                                                          // Rotato: the controller sends every 5 ms; cut the motors sooner when it stops (upstream: 160 ~= 0.8 s)
 #endif
 #if defined(FEEDBACK_SERIAL_USART2) || defined(CONTROL_SERIAL_USART2) || defined(DEBUG_SERIAL_USART2) || defined(SIDEBOARD_SERIAL_USART2)
   #ifndef USART2_BAUD
@@ -658,6 +672,9 @@
 
 
 // ############################### APPLY DEFAULT SETTINGS ###############################
+#ifndef SERIAL_TIMEOUT_BEEP
+  #define SERIAL_TIMEOUT_BEEP 1     // upstream behaviour for the other variants
+#endif
 #ifndef RATE
   #define RATE DEFAULT_RATE
 #endif
