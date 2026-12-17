@@ -6,45 +6,57 @@
 #include <ElegantOTA.h>
 #include <LittleFS.h>
 
+#include <atomic>
+
 #include "commands.h"
 #include "config.h"
 #include "net.h"
 #include "secrets.h"
+#include "util.h"
 
 namespace web {
 
 namespace {
 
+using util::wrap360;
+
 AsyncWebServer server(80);
 AsyncWebSocket ws("/ws");
 
+// Set from the OTA callbacks (async TCP task), read by the message handler (same task).
+std::atomic<bool> otaRunning{false};
+
 // Round for JSON output, so 12.34 isn't sent as 12.340000152.
-double r(double v, int digits) {
+double rounded(double v, int digits) {
   const double f = pow(10.0, digits);
   return round(v * f) / f;
 }
 
-double wrap360(double a) {
-  a = fmod(a, 360.0);
-  return a < 0 ? a + 360.0 : a;
+void pushCommand(const Command& c) {
+  if (!commands::push(c)) Serial.println("[web] command queue full, command dropped");
 }
 
-void push(Command::Type type, float value = 0.0f) {
+void pushCommand(Command::Type type, float value = 0.0f) {
   Command c{};
   c.type = type;
   c.value = value;
-  commands::push(c);
+  pushCommand(c);
 }
 
-// All listed keys must be numbers.
+// All listed keys must be finite numbers.
 bool hasNumbers(const JsonDocument& doc, std::initializer_list<const char*> keys) {
   for (const char* k : keys) {
-    if (!doc[k].is<float>()) {
+    if (!doc[k].is<double>() || !isfinite(doc[k].as<double>())) {
       Serial.printf("[web] field \"%s\" missing or not a number, message ignored\n", k);
       return false;
     }
   }
   return true;
+}
+
+// A finite number, clamped to [lo, hi] before the conversion to an unsigned integer.
+uint32_t toUnsigned(JsonVariantConst v, uint32_t lo, uint32_t hi) {
+  return static_cast<uint32_t>(std::min<double>(std::max<double>(v.as<double>(), lo), hi));
 }
 
 void handleTuning(const JsonDocument& doc) {
@@ -68,7 +80,7 @@ void handleTuning(const JsonDocument& doc) {
   t.posKp = doc["pos_kp"];
   t.posTolerance = doc["pos_tol"];
   t.tripSpeed = doc["trip_speed"];
-  commands::push(c);
+  pushCommand(c);
 }
 
 void handleProgram(const JsonDocument& doc) {
@@ -76,13 +88,12 @@ void handleProgram(const JsonDocument& doc) {
   Command c{};
   c.type = Command::Type::SetProgram;
   Program& p = c.program;
-  p.delaySeconds = min<double>(max<double>(doc["delay_s"].as<double>(), 0), config::MAX_SPIN_DELAY_S);
-  p.durationSeconds =
-      min<double>(max<double>(doc["duration_s"].as<double>(), 1), config::MAX_SPIN_DURATION_S);
+  p.delaySeconds = toUnsigned(doc["delay_s"], 0, config::MAX_SPIN_DELAY_S);
+  p.durationSeconds = toUnsigned(doc["duration_s"], 1, config::MAX_SPIN_DURATION_S);
   p.speed = doc["speed"];
-  p.cycles = min<double>(max<double>(doc["cycles"].as<double>(), 0), config::MAX_SPIN_CYCLES);
+  p.cycles = toUnsigned(doc["cycles"], 0, config::MAX_SPIN_CYCLES);
   p.autostart = doc["autostart"] | false;
-  commands::push(c);
+  pushCommand(c);
 }
 
 void handleMessage(const uint8_t* data, size_t len) {
@@ -96,18 +107,20 @@ void handleMessage(const uint8_t* data, size_t len) {
   const char* type = doc["type"] | "";
 
   // Every message counts as a keep-alive.
-  push(Command::Type::Ping);
+  pushCommand(Command::Type::Ping);
 
   if (strcmp(type, "ping") == 0) {
     // already handled
   } else if (strcmp(type, "stop") == 0) {
-    push(Command::Type::Stop);
+    pushCommand(Command::Type::Stop);
   } else if (strcmp(type, "release") == 0) {
-    push(Command::Type::Release);
+    pushCommand(Command::Type::Release);
+  } else if (otaRunning) {
+    Serial.printf("[web] \"%s\" ignored: OTA update in progress\n", type);
   } else if (strcmp(type, "speed") == 0) {
-    if (hasNumbers(doc, {"value"})) push(Command::Type::SetSpeed, doc["value"].as<float>());
+    if (hasNumbers(doc, {"value"})) pushCommand(Command::Type::SetSpeed, doc["value"].as<float>());
   } else if (strcmp(type, "torque") == 0) {
-    if (hasNumbers(doc, {"value"})) push(Command::Type::SetTorque, doc["value"].as<float>());
+    if (hasNumbers(doc, {"value"})) pushCommand(Command::Type::SetTorque, doc["value"].as<float>());
   } else if (strcmp(type, "goto") == 0) {
     if (!hasNumbers(doc, {"angle"})) return;
     const char* dir = doc["dir"] | "shortest";
@@ -117,21 +130,21 @@ void handleMessage(const uint8_t* data, size_t len) {
     c.direction = strcmp(dir, "pos") == 0   ? Motion::Direction::Positive
                   : strcmp(dir, "neg") == 0 ? Motion::Direction::Negative
                                             : Motion::Direction::Shortest;
-    commands::push(c);
+    pushCommand(c);
   } else if (strcmp(type, "move") == 0) {
-    if (hasNumbers(doc, {"by"})) push(Command::Type::MoveBy, doc["by"].as<float>());
+    if (hasNumbers(doc, {"by"})) pushCommand(Command::Type::MoveBy, doc["by"].as<float>());
   } else if (strcmp(type, "zero") == 0) {
-    push(Command::Type::SetZero);
+    pushCommand(Command::Type::SetZero);
   } else if (strcmp(type, "tuning") == 0) {
     handleTuning(doc);
   } else if (strcmp(type, "tuning_defaults") == 0) {
-    push(Command::Type::ResetTuning);
+    pushCommand(Command::Type::ResetTuning);
   } else if (strcmp(type, "program") == 0) {
     handleProgram(doc);
   } else if (strcmp(type, "program_start") == 0) {
-    push(Command::Type::StartProgram);
+    pushCommand(Command::Type::StartProgram);
   } else if (strcmp(type, "spin_now") == 0) {
-    push(Command::Type::StartSpinNow);
+    pushCommand(Command::Type::StartSpinNow);
   } else {
     Serial.printf("[web] unknown message type \"%s\"\n", type);
   }
@@ -143,7 +156,7 @@ void onWsEvent(AsyncWebSocket*, AsyncWebSocketClient* client, AwsEventType type,
     case WS_EVT_CONNECT:
       Serial.printf("[web] client #%u connected from %s\n", client->id(),
                     client->remoteIP().toString().c_str());
-      push(Command::Type::SendFullState);
+      pushCommand(Command::Type::SendFullState);
       break;
     case WS_EVT_DISCONNECT:
       Serial.printf("[web] client #%u disconnected\n", client->id());
@@ -186,11 +199,13 @@ void begin() {
 
   if (strlen(OTA_USER) > 0) ElegantOTA.setAuth(OTA_USER, OTA_PASSWORD);
   ElegantOTA.onStart([]() {
-    // Never update while the platform is moving.
-    push(Command::Type::Release);
+    // Never update while the platform is moving, and don't let it start during the update.
+    otaRunning = true;
+    pushCommand(Command::Type::Release);
     Serial.println("[web] OTA update started, motors released");
   });
   ElegantOTA.onEnd([](bool success) {
+    otaRunning = false;  // on success the device reboots right after
     Serial.printf("[web] OTA update %s\n", success ? "finished" : "FAILED");
   });
   ElegantOTA.begin(&server);
@@ -211,15 +226,16 @@ void sendTelemetry(const View& v, uint32_t now) {
 
   const Motion& m = v.motion;
   const SpeedLoop& l = m.speedLoop();
-  const bool hasTarget = m.mode() == Motion::Mode::Angle;
+
+  char target[24] = "null";
+  if (m.mode() == Motion::Mode::Angle) snprintf(target, sizeof(target), "%.2f", m.targetPosition());
 
   char buf[256];
   const int n = snprintf(
       buf, sizeof(buf),
       "{\"type\":\"t\",\"ms\":%lu,\"angle\":%.2f,\"pos\":%.2f,\"target\":%s,\"vel\":%.2f,"
       "\"vref\":%.2f,\"torque\":%d,\"p\":%.1f,\"i\":%.1f,\"d\":%.1f,\"ff\":%.1f,\"ok\":%s}",
-      (unsigned long)now, wrap360(v.position), v.position,
-      hasTarget ? String(m.targetPosition(), 2).c_str() : "null", v.sensor.velocity(),
+      (unsigned long)now, wrap360(v.position), v.position, target, v.sensor.velocity(),
       m.speedRef(), m.torque(), l.pTerm(), l.iTerm(), l.dTerm(), l.ffTerm(),
       v.sensor.ok() ? "true" : "false");
   if (n > 0 && n < (int)sizeof(buf)) ws.textAll(buf, n);
@@ -232,11 +248,12 @@ void sendStatus(const View& v, uint32_t now) {
   doc["mode"] = Motion::modeName(m.mode());
   doc["fault"] = Motion::faultName(m.fault());
   doc["released"] = m.released();
-  doc["speed_target"] = r(m.speedTarget(), 2);
-  doc["manual_speed"] = r(m.manualSpeed(), 2);
-  doc["manual_torque"] = r(m.manualTorque(), 1);
+  doc["paused"] = m.paused();
+  doc["speed_target"] = rounded(m.speedTarget(), 2);
+  doc["manual_speed"] = rounded(m.manualSpeed(), 2);
+  doc["manual_torque"] = rounded(m.manualTorque(), 1);
   if (m.mode() == Motion::Mode::Angle) {
-    doc["target_angle"] = r(wrap360(m.targetPosition()), 2);
+    doc["target_angle"] = rounded(wrap360(m.targetPosition()), 2);
     doc["at_target"] = m.atTarget();
   }
 
@@ -252,6 +269,7 @@ void sendStatus(const View& v, uint32_t now) {
   sensor["raw"] = v.sensor.raw();
   sensor["read_errors"] = v.sensor.readErrors();
   sensor["glitches"] = v.sensor.glitches();
+  sensor["bus_resets"] = v.sensor.busResets();
 
   JsonArray arr = doc["boards"].to<JsonArray>();
   for (size_t i = 0; i < v.numBoards; i++) {
@@ -263,12 +281,17 @@ void sendStatus(const View& v, uint32_t now) {
     o["baud"] = hb.baud();
     o["speed_l"] = fb.speedL;
     o["speed_r"] = fb.speedR;
-    o["voltage"] = r(fb.batVoltage / 100.0, 2);
-    o["temp"] = r(fb.boardTemp / 10.0, 1);
+    o["voltage"] = rounded(fb.batVoltage / 100.0, 2);
+    o["temp"] = rounded(fb.boardTemp / 10.0, 1);
     o["bad_frames"] = hb.badFrames();
   }
 
+  JsonObject timing = doc["loop"].to<JsonObject>();
+  timing["max_gap_ms"] = rounded(v.timing.maxStepGapUs / 1000.0, 1);
+  timing["late_steps"] = v.timing.lateSteps;
+
   doc["uptime_s"] = now / 1000;
+  doc["reset_reason"] = v.resetReason;
   doc["wifi"] = net::stateName();
   doc["rssi"] = net::rssi();
   sendJson(doc);
@@ -280,25 +303,25 @@ void sendSettings(const Settings& s) {
 
   const Tuning& t = s.tuning;
   JsonObject tu = doc["tuning"].to<JsonObject>();
-  tu["kp"] = r(t.kp, 4);
-  tu["ki"] = r(t.ki, 4);
-  tu["kd"] = r(t.kd, 4);
-  tu["ks"] = r(t.ks, 2);
-  tu["kv"] = r(t.kv, 4);
-  tu["torque_max"] = r(t.torqueMax, 1);
-  tu["vel_bw"] = r(t.velBandwidthHz, 2);
-  tu["max_speed"] = r(t.maxSpeed, 2);
-  tu["accel"] = r(t.accel, 2);
-  tu["brake_decel"] = r(t.brakeDecel, 2);
-  tu["pos_kp"] = r(t.posKp, 3);
-  tu["pos_tol"] = r(t.posTolerance, 3);
-  tu["trip_speed"] = r(t.tripSpeed, 1);
+  tu["kp"] = rounded(t.kp, 4);
+  tu["ki"] = rounded(t.ki, 4);
+  tu["kd"] = rounded(t.kd, 4);
+  tu["ks"] = rounded(t.ks, 2);
+  tu["kv"] = rounded(t.kv, 4);
+  tu["torque_max"] = rounded(t.torqueMax, 1);
+  tu["vel_bw"] = rounded(t.velBandwidthHz, 2);
+  tu["max_speed"] = rounded(t.maxSpeed, 2);
+  tu["accel"] = rounded(t.accel, 2);
+  tu["brake_decel"] = rounded(t.brakeDecel, 2);
+  tu["pos_kp"] = rounded(t.posKp, 3);
+  tu["pos_tol"] = rounded(t.posTolerance, 3);
+  tu["trip_speed"] = rounded(t.tripSpeed, 1);
 
   const Program& p = s.program;
   JsonObject pr = doc["program"].to<JsonObject>();
   pr["delay_s"] = p.delaySeconds;
   pr["duration_s"] = p.durationSeconds;
-  pr["speed"] = r(p.speed, 2);
+  pr["speed"] = rounded(p.speed, 2);
   pr["cycles"] = p.cycles;
   pr["autostart"] = p.autostart;
 

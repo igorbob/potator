@@ -4,21 +4,32 @@
 
 namespace {
 
-constexpr int32_t TICKS_PER_REV = 4096;
 constexpr double DEG_PER_TICK =
-    360.0 / TICKS_PER_REV / config::SENSOR_REVS_PER_PLATFORM_REV * (config::SENSOR_INVERT ? -1 : 1);
+    360.0 / 4096 / config::SENSOR_REVS_PER_PLATFORM_REV * (config::SENSOR_INVERT ? -1 : 1);
 
 // AS5600 STATUS register bits.
 constexpr uint8_t STATUS_MH = 0x08;  // magnet too strong
 constexpr uint8_t STATUS_ML = 0x10;  // magnet too weak
 constexpr uint8_t STATUS_MD = 0x20;  // magnet detected
 
+constexpr uint32_t I2C_TIMEOUT_MS = 5;
+constexpr uint32_t RETRY_INTERVAL_MS = 1000;
+
 }  // namespace
 
-bool AngleSensor::begin(int sda, int scl, uint32_t hz) {
-  wire_.begin(sda, scl, hz);
+AngleSensor::AngleSensor(TwoWire& wire) : wire_(wire), as5600_(&wire), tracker_(DEG_PER_TICK) {}
+
+void AngleSensor::startBus() {
+  wire_.begin(sda_, scl_, hz_);
   // A stuck bus must not stall the control loop for the default 50 ms per read.
-  wire_.setTimeOut(5);
+  wire_.setTimeOut(I2C_TIMEOUT_MS);
+}
+
+bool AngleSensor::begin(int sda, int scl, uint32_t hz) {
+  sda_ = sda;
+  scl_ = scl;
+  hz_ = hz;
+  startBus();
   present_ = as5600_.begin();
   if (!present_) {
     Serial.println("[sensor] AS5600 not found on I2C");
@@ -29,19 +40,24 @@ bool AngleSensor::begin(int sda, int scl, uint32_t hz) {
   return true;
 }
 
-void AngleSensor::setBandwidth(float hz) {
-  // Critically damped second-order tracking loop.
-  const float w = 2.0f * PI * hz;
-  kpObs_ = 2.0f * w;
-  kiObs_ = w * w;
+void AngleSensor::countError(uint32_t nowMs) {
+  readErrors_++;
+  errorRun_++;
+  if (errorRun_ >= config::SENSOR_BUS_RESET_ERRORS &&
+      nowMs - lastBusResetMs_ >= RETRY_INTERVAL_MS) {
+    lastBusResetMs_ = nowMs;
+    errorRun_ = 0;
+    busResets_++;
+    Serial.println("[sensor] reads keep failing, restarting I2C");
+    wire_.end();
+    startBus();
+  }
 }
 
 bool AngleSensor::readRaw(uint16_t& raw) {
   raw = as5600_.rawAngle();
-  if (as5600_.lastError() != AS5600_OK) {
-    readErrors_++;
-    return false;
-  }
+  if (as5600_.lastError() != AS5600_OK) return false;
+  errorRun_ = 0;
   return true;
 }
 
@@ -49,8 +65,8 @@ void AngleSensor::readStatus(uint32_t nowMs) {
   lastStatusMs_ = nowMs;
   const uint8_t st = as5600_.readStatus();
   if (as5600_.lastError() != AS5600_OK) {
-    readErrors_++;
-    return;  // keep the previous magnet state; read failures are handled by readRaw
+    countError(nowMs);
+    return;  // keep the previous magnet state
   }
   if (!(st & STATUS_MD)) magnet_ = Magnet::Missing;
   else if (st & STATUS_ML) magnet_ = Magnet::TooWeak;
@@ -60,8 +76,8 @@ void AngleSensor::readStatus(uint32_t nowMs) {
 
 void AngleSensor::update(uint32_t nowMs, float dt) {
   if (!present_) {
-    // Retry occasionally, e.g. when the sensor was plugged in after boot.
-    if (nowMs - lastStatusMs_ >= 1000) {
+    // Look again now and then, e.g. when the sensor was plugged in after boot.
+    if (nowMs - lastStatusMs_ >= RETRY_INTERVAL_MS) {
       lastStatusMs_ = nowMs;
       present_ = as5600_.isConnected();
       if (present_) Serial.println("[sensor] AS5600 found");
@@ -73,48 +89,11 @@ void AngleSensor::update(uint32_t nowMs, float dt) {
   if (nowMs - lastStatusMs_ >= config::SENSOR_STATUS_INTERVAL_MS) readStatus(nowMs);
 
   uint16_t raw;
-  bool good = readRaw(raw);
+  const bool good = readRaw(raw);
+  if (!good) countError(nowMs);
+  tracker_.update(nowMs, dt, good ? &raw : nullptr);
 
-  if (good && !haveReading_) {
-    // First reading: start the multi-turn count at the absolute angle.
-    lastRaw_ = raw;
-    ticks_ = raw;
-    position_ = ticks_ * DEG_PER_TICK;
-    posEst_ = position_;
-    velEst_ = 0.0f;
-    haveReading_ = true;
-    lastGoodMs_ = nowMs;
-  } else if (good) {
-    int32_t delta = (int32_t)raw - (int32_t)lastRaw_;
-    if (delta > TICKS_PER_REV / 2) delta -= TICKS_PER_REV;
-    if (delta < -TICKS_PER_REV / 2) delta += TICKS_PER_REV;
-
-    if (abs(delta) > config::SENSOR_MAX_STEP_TICKS &&
-        glitchRun_ < config::SENSOR_MAX_GLITCHES_IN_A_ROW) {
-      glitchRun_++;
-      glitches_++;
-      good = false;
-    } else {
-      glitchRun_ = 0;
-      lastRaw_ = raw;
-      ticks_ += delta;
-      position_ = ticks_ * DEG_PER_TICK;
-      lastGoodMs_ = nowMs;
-    }
-  }
-
-  if (haveReading_) {
-    // Predict, then correct with the measurement when there is one.
-    posEst_ += velEst_ * dt;
-    if (good) {
-      const float err = (float)(position_ - posEst_);
-      posEst_ += kpObs_ * err * dt;
-      velEst_ += kiObs_ * err * dt;
-    }
-  }
-
-  ok_ = haveReading_ && (nowMs - lastGoodMs_) <= config::SENSOR_FAULT_MS &&
-        magnet_ != Magnet::Missing;
+  ok_ = tracker_.fresh(nowMs) && magnet_ != Magnet::Missing;
 }
 
 const char* AngleSensor::magnetName(Magnet m) {

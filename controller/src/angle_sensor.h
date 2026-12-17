@@ -4,64 +4,63 @@
 #include <Arduino.h>
 #include <Wire.h>
 
-// AS5600 magnetic angle sensor, turned into a multi-turn platform position and a speed.
+#include "position_tracker.h"
+
+// AS5600 magnetic angle sensor on I2C, turned into a multi-turn platform position and a speed
+// (see PositionTracker for how).
 //
-// The raw 12-bit angle is unwrapped into a continuous position, so the platform can turn any
-// number of times. Speed comes from a second-order tracking observer on that position: it
-// is smooth and has sub-tick resolution, which a plain difference between samples does not
-// have at low speeds. Its bandwidth (Tuning::velBandwidthHz) trades lag for noise.
+// Failure handling: a stuck bus costs at most 5 ms per read (I2C timeout); after
+// SENSOR_BUS_RESET_ERRORS failed reads in a row the I2C driver is restarted; a sensor missing at
+// boot is looked for again every second.
 class AngleSensor {
  public:
   enum class Magnet : uint8_t { Unknown, Ok, Missing, TooWeak, TooStrong };
 
-  explicit AngleSensor(TwoWire& wire) : wire_(wire), as5600_(&wire) {}
+  explicit AngleSensor(TwoWire& wire);
 
   bool begin(int sda, int scl, uint32_t hz);
 
-  // Read the sensor and advance the observer by dt seconds. Call at the control rate.
+  // Read the sensor and advance the speed observer by dt seconds. Call at the control rate.
   void update(uint32_t nowMs, float dt);
 
-  void setBandwidth(float hz);
+  void setBandwidth(float hz) { tracker_.setBandwidth(hz); }
 
   // True while readings are fresh and a magnet is detected. A magnet reported as too weak or
   // too strong still gives readings; that is only shown as a warning.
   bool ok() const { return ok_; }
   // Platform position in degrees, continuous (not wrapped), before any zero offset.
-  double position() const { return position_; }
+  double position() const { return tracker_.position(); }
   // Platform speed in deg/s.
-  float velocity() const { return velEst_; }
+  float velocity() const { return tracker_.velocity(); }
 
-  uint16_t raw() const { return lastRaw_; }
+  uint16_t raw() const { return tracker_.lastRaw(); }
   Magnet magnet() const { return magnet_; }
   uint32_t readErrors() const { return readErrors_; }
-  uint32_t glitches() const { return glitches_; }
+  uint32_t glitches() const { return tracker_.glitches(); }
+  uint32_t busResets() const { return busResets_; }
 
   static const char* magnetName(Magnet m);
 
  private:
+  void startBus();
   void readStatus(uint32_t nowMs);
   bool readRaw(uint16_t& raw);
+  void countError(uint32_t nowMs);
 
   TwoWire& wire_;
   AS5600 as5600_;
+  PositionTracker tracker_;
+  int sda_ = -1;
+  int scl_ = -1;
+  uint32_t hz_ = 0;
+
   bool present_ = false;
   bool ok_ = false;
-  bool haveReading_ = false;
-
-  uint16_t lastRaw_ = 0;
-  int64_t ticks_ = 0;      // unwrapped raw count
-  double position_ = 0.0;  // deg
-  uint8_t glitchRun_ = 0;
-  uint32_t lastGoodMs_ = 0;
-  uint32_t lastStatusMs_ = 0;
   Magnet magnet_ = Magnet::Unknown;
-
-  // Observer state.
-  double posEst_ = 0.0;
-  float velEst_ = 0.0f;
-  float kpObs_ = 0.0f;
-  float kiObs_ = 0.0f;
+  uint32_t lastStatusMs_ = 0;  // also paces the search for a missing sensor
 
   uint32_t readErrors_ = 0;
-  uint32_t glitches_ = 0;
+  uint16_t errorRun_ = 0;  // failed reads in a row
+  uint32_t lastBusResetMs_ = 0;
+  uint32_t busResets_ = 0;
 };

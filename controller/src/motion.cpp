@@ -2,19 +2,13 @@
 
 #include <math.h>
 
+#include <algorithm>
+
 #include "config.h"
+#include "util.h"
 
-namespace {
-
-float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
-
-// Wrap to [0, 360).
-double wrap360(double a) {
-  a = fmod(a, 360.0);
-  return a < 0 ? a + 360.0 : a;
-}
-
-}  // namespace
+using util::clampf;
+using util::wrap360;
 
 void Motion::begin(const Tuning& tuning, const Program& program, uint32_t now) {
   tuning_ = tuning;
@@ -28,10 +22,10 @@ void Motion::enterMode(Mode m) {
   if (m != mode_) {
     // Closed-loop modes hand over the running setpoint, so switching between them is smooth.
     if (m == Mode::Idle || m == Mode::Torque) {
-      loop_.reset();
+      speedLoop_.reset();
       speedRef_ = 0.0f;
     }
-    still_ = false;
+    settling_ = false;
     released_ = false;
     atTarget_ = false;
   }
@@ -57,25 +51,36 @@ void Motion::stop() {
 
 void Motion::release() { enterMode(Mode::Idle); }
 
-void Motion::setSpeed(float dps, uint32_t now) {
+bool Motion::setSpeed(float dps, uint32_t now) {
+  if (!isfinite(dps)) return false;
   fault_ = Fault::None;
   manualSpeed_ = clampf(dps, -tuning_.maxSpeed, tuning_.maxSpeed);
   lastContactMs_ = now;
   enterMode(Mode::Speed);
+  return true;
 }
 
-void Motion::setTorque(float torque, uint32_t now) {
+bool Motion::setTorque(float torque, uint32_t now) {
+  if (!isfinite(torque)) return false;
   fault_ = Fault::None;
   manualTorque_ = clampf(torque, -tuning_.torqueMax, tuning_.torqueMax);
   lastContactMs_ = now;
   enterMode(Mode::Torque);
+  return true;
+}
+
+void Motion::startMove(double target) {
+  fault_ = Fault::None;
+  targetPos_ = target;
+  enterMode(Mode::Angle);
+  // Also when already in angle mode: a new target must be driven to.
+  atTarget_ = false;
+  released_ = false;
 }
 
 bool Motion::goToAngle(float angle, Direction dir) {
-  if (!sensorOk_) return false;
-  fault_ = Fault::None;
-  const double current = wrap360(position_);
-  double delta = wrap360(angle) - current;  // (-360, 360)
+  if (!sensorOk_ || !isfinite(angle)) return false;
+  double delta = wrap360(angle) - wrap360(position_);  // (-360, 360)
   switch (dir) {
     case Direction::Shortest:
       if (delta > 180) delta -= 360;
@@ -88,22 +93,14 @@ bool Motion::goToAngle(float angle, Direction dir) {
       if (delta > 0) delta -= 360;
       break;
   }
-  targetPos_ = position_ + delta;
-  enterMode(Mode::Angle);
-  atTarget_ = false;
-  released_ = false;
+  startMove(position_ + delta);
   return true;
 }
 
 bool Motion::moveBy(float degrees) {
-  if (!sensorOk_) return false;
-  fault_ = Fault::None;
+  if (!sensorOk_ || !isfinite(degrees)) return false;
   // Successive moves add up, even while the previous one is still running.
-  const double from = mode_ == Mode::Angle ? targetPos_ : position_;
-  targetPos_ = from + degrees;
-  enterMode(Mode::Angle);
-  atTarget_ = false;
-  released_ = false;
+  startMove((mode_ == Mode::Angle ? targetPos_ : position_) + degrees);
   return true;
 }
 
@@ -167,7 +164,7 @@ int16_t Motion::runSpeed(const Input& in, float target, float accel, float decel
 
   if (target != 0.0f) {
     released_ = false;
-    still_ = false;
+    settling_ = false;
   } else if (released_) {
     // Parked: nothing to do, and no sensor needed.
     speedRef_ = 0.0f;
@@ -184,20 +181,20 @@ int16_t Motion::runSpeed(const Input& in, float target, float accel, float decel
   // Once the setpoint is 0 and the platform has settled, let go instead of fighting noise.
   if (target == 0.0f && speedRef_ == 0.0f) {
     if (fabsf(in.velocity) < config::STOPPED_DPS) {
-      if (!still_) {
-        still_ = true;
-        stillSinceMs_ = in.nowMs;
-      } else if (in.nowMs - stillSinceMs_ >= config::STOP_SETTLE_MS) {
+      if (!settling_) {
+        settling_ = true;
+        settlingSinceMs_ = in.nowMs;
+      } else if (in.nowMs - settlingSinceMs_ >= config::STOP_SETTLE_MS) {
         released_ = true;
-        loop_.reset();
+        speedLoop_.reset();
         return 0;
       }
     } else {
-      still_ = false;
+      settling_ = false;
     }
   }
 
-  return loop_.update(speedRef_, in.velocity, in.dt, tuning_);
+  return speedLoop_.update(speedRef_, in.velocity, in.dt, tuning_);
 }
 
 int16_t Motion::runAngle(const Input& in) {
@@ -225,15 +222,44 @@ int16_t Motion::runAngle(const Input& in) {
     released_ = true;
     speedRef_ = 0.0f;
     speedTarget_ = 0.0f;
-    loop_.reset();
+    speedLoop_.reset();
     return 0;
   }
 
   speedTarget_ = dist <= tuning_.posTolerance ? 0.0f : angleProfileSpeed(err, tuning_);
   // The profile already brakes at accel; allow at least that when slowing down.
-  speedRef_ = slew(speedRef_, speedTarget_, tuning_.accel, max(tuning_.accel, tuning_.brakeDecel),
-                   in.dt);
-  return loop_.update(speedRef_, in.velocity, in.dt, tuning_);
+  speedRef_ = slew(speedRef_, speedTarget_, tuning_.accel,
+                   std::max(tuning_.accel, tuning_.brakeDecel), in.dt);
+  return speedLoop_.update(speedRef_, in.velocity, in.dt, tuning_);
+}
+
+void Motion::checkRunaway(const Input& in) {
+  if (mode_ == Mode::Idle || !in.sensorOk) {
+    opposing_ = false;
+    return;
+  }
+
+  const float speed = fabsf(in.velocity);
+  if (speed > tuning_.tripSpeed) {
+    trip(Fault::Overspeed);
+    return;
+  }
+
+  // Speeding up against the torque we apply: the sensor counts the wrong way round, or
+  // someone pushes. Braking (slowing down against the torque) is fine, so the speed is
+  // compared with the lowest it has been since it started opposing.
+  if (torque_ != 0 && in.velocity * torque_ < 0 && speed > config::RUNAWAY_MIN_DPS) {
+    if (!opposing_) {
+      opposing_ = true;
+      opposingMinSpeed_ = speed;
+    } else if (speed > opposingMinSpeed_ + config::RUNAWAY_SPEEDUP_DPS) {
+      trip(Fault::Direction);
+    } else {
+      opposingMinSpeed_ = std::min(opposingMinSpeed_, speed);
+    }
+  } else {
+    opposing_ = false;
+  }
 }
 
 int16_t Motion::update(const Input& in) {
@@ -245,24 +271,7 @@ int16_t Motion::update(const Input& in) {
     stop();
   }
 
-  if (mode_ != Mode::Idle && in.sensorOk) {
-    const float speed = fabsf(in.velocity);
-    if (speed > tuning_.tripSpeed) trip(Fault::Overspeed);
-
-    // Speeding up against the torque we apply: the sensor counts the wrong way round.
-    if (torque_ != 0 && in.velocity * torque_ < 0 && speed > config::RUNAWAY_MIN_DPS) {
-      if (!opposing_) {
-        opposing_ = true;
-        opposingStartSpeed_ = speed;
-      } else if (speed > opposingStartSpeed_ + config::RUNAWAY_SPEEDUP_DPS) {
-        trip(Fault::Direction);
-      }
-    } else {
-      opposing_ = false;
-    }
-  } else {
-    opposing_ = false;
-  }
+  checkRunaway(in);
 
   int16_t out = 0;
   switch (mode_) {
@@ -294,6 +303,18 @@ int16_t Motion::update(const Input& in) {
       const float spin = clampf(program_.speed, -tuning_.maxSpeed, tuning_.maxSpeed);
       out = runSpeed(in, phase_ == Phase::Spinning ? spin : 0.0f, tuning_.accel, tuning_.accel);
       break;
+    }
+  }
+
+  // Nobody to drive: send nothing and keep the loop from winding up. The setpoint follows
+  // the measured speed, so the ramp continues from there when a board comes back. (A zero
+  // setpoint stays zero, so stopping and parking still settle on sensor noise.)
+  paused_ = !in.boardConnected && mode_ != Mode::Idle;
+  if (paused_) {
+    out = 0;
+    speedLoop_.reset();
+    if (speedRef_ != 0.0f) {
+      speedRef_ = in.sensorOk ? clampf(in.velocity, -tuning_.maxSpeed, tuning_.maxSpeed) : 0.0f;
     }
   }
 

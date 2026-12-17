@@ -1,6 +1,10 @@
 #pragma once
 
-#include <Arduino.h>
+#include <stdint.h>
+
+#ifdef ARDUINO
+#include <Arduino.h>  // RGB_BUILTIN
+#endif
 
 // Compile-time configuration. Everything that is tuned while the platform runs (PID gains,
 // speed/acceleration limits, spin program) lives in settings.h and is changed from the web UI.
@@ -24,8 +28,10 @@ constexpr int SENSOR_SDA = 13;
 constexpr int SENSOR_SCL = 12;
 constexpr uint32_t SENSOR_I2C_HZ = 400000;
 
+#ifdef ARDUINO
 // On-board WS2812.
 constexpr int STATUS_RGB_PIN = RGB_BUILTIN;
+#endif
 
 // ---------------------------------------------------------------- serial
 constexpr uint32_t DEBUG_BAUD = 115200;
@@ -40,6 +46,9 @@ constexpr uint32_t HOVER_LINK_TIMEOUT_MS = 500; // no valid feedback for this lo
 // Sensor read + controller update + command to the hoverboards. 200 Hz matches the main
 // loop of the hoverboard firmware (5 ms), so sending faster gains nothing.
 constexpr uint32_t CONTROL_PERIOD_US = 5000;
+// After a stall of the main loop, the controller is stepped with at most this time step, so
+// one late step cannot make the speed observer or the integrator jump.
+constexpr uint32_t CONTROL_MAX_STEP_US = 4 * CONTROL_PERIOD_US;
 
 // Hard limits. Tuning values from the web UI are clamped to these.
 constexpr int16_t TORQUE_LIMIT     = 400;   // hoverboard command units (firmware range +-1000)
@@ -62,6 +71,9 @@ constexpr uint16_t SENSOR_MAX_STEP_TICKS = 400;
 constexpr uint8_t  SENSOR_MAX_GLITCHES_IN_A_ROW = 4;
 // No good reading for this long = sensor fault: closed-loop modes cut the motors.
 constexpr uint32_t SENSOR_FAULT_MS = 100;
+// After this many failed reads in a row, the I2C driver is restarted (at most once a second).
+// That clears a bus left hanging by a disturbed transfer.
+constexpr uint16_t SENSOR_BUS_RESET_ERRORS = 40;
 // How often to read the magnet status register.
 constexpr uint32_t SENSOR_STATUS_INTERVAL_MS = 250;
 // Upper bound for the velocity estimator bandwidth (stability at CONTROL_PERIOD_US).
@@ -88,6 +100,15 @@ constexpr float AT_TARGET_DPS = 1.0f;
 // Speed and torque mode are stopped when no web client has been heard from for this long
 // (dead-man switch). 0 disables. Angle moves and the spin program are not affected.
 constexpr uint32_t MANUAL_WATCHDOG_MS = 5000;
+
+// When no hoverboard is connected, every mode pauses: zero torque, no integrator wind-up.
+// When a board comes back, the speed setpoint restarts from the measured speed and ramps
+// from there, so the platform does not jump. (Each board also cuts its own motors when it
+// hears no command for 0.8 s: SERIAL_TIMEOUT in hoverboard-firmware/.)
+
+// The main loop is watched by the ESP32 task watchdog: if loop() does not return within 5 s
+// (CONFIG_ESP_TASK_WDT_TIMEOUT_S), the controller reboots. The hoverboards stop on their own
+// serial timeout in the meantime.
 
 // ---------------------------------------------------------------- spin program defaults
 // Used on first boot or when stored settings are missing/invalid.

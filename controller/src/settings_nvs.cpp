@@ -1,0 +1,72 @@
+// Persistence of Settings in NVS (the ESP32's key-value flash storage).
+
+#include <Preferences.h>
+#include <math.h>
+
+#include "settings.h"
+
+namespace {
+
+constexpr const char* NVS_NAMESPACE = "rotato";
+// Each struct is stored as one blob together with its layout version. Bump a version when
+// the struct changes, so stale blobs are ignored instead of misread.
+constexpr const char* KEY_TUNING = "tuning";
+constexpr const char* KEY_PROGRAM = "program";
+constexpr const char* KEY_ZERO = "zero";
+constexpr uint8_t TUNING_VERSION = 1;
+constexpr uint8_t PROGRAM_VERSION = 2;  // 1 was the open-loop firmware (speed in torque units)
+
+template <typename T>
+struct Blob {
+  uint8_t version;
+  T value;
+};
+
+template <typename T>
+bool loadBlob(Preferences& prefs, const char* key, uint8_t version, T& out) {
+  Blob<T> blob;
+  if (prefs.getBytesLength(key) != sizeof(blob)) return false;
+  if (prefs.getBytes(key, &blob, sizeof(blob)) != sizeof(blob)) return false;
+  if (blob.version != version) return false;
+  out = blob.value;
+  return true;
+}
+
+template <typename T>
+bool saveBlob(Preferences& prefs, const char* key, uint8_t version, const T& value) {
+  const Blob<T> blob{version, value};
+  return prefs.putBytes(key, &blob, sizeof(blob)) == sizeof(blob);
+}
+
+}  // namespace
+
+namespace settings {
+
+Settings load() {
+  Settings s = Settings::defaults();
+  Preferences prefs;
+  if (!prefs.begin(NVS_NAMESPACE, /*readOnly=*/true)) {
+    return s;  // namespace doesn't exist yet (first boot)
+  }
+  loadBlob(prefs, KEY_TUNING, TUNING_VERSION, s.tuning);
+  loadBlob(prefs, KEY_PROGRAM, PROGRAM_VERSION, s.program);
+  s.zeroOffset = prefs.getDouble(KEY_ZERO, 0.0);
+  prefs.end();
+
+  s.tuning = s.tuning.sanitized();
+  s.program = s.program.sanitized();
+  if (!isfinite(s.zeroOffset)) s.zeroOffset = 0.0;
+  return s;
+}
+
+bool save(const Settings& s) {
+  Preferences prefs;
+  if (!prefs.begin(NVS_NAMESPACE, /*readOnly=*/false)) return false;
+  bool ok = saveBlob(prefs, KEY_TUNING, TUNING_VERSION, s.tuning);
+  ok &= saveBlob(prefs, KEY_PROGRAM, PROGRAM_VERSION, s.program);
+  ok &= prefs.putDouble(KEY_ZERO, s.zeroOffset) > 0;
+  prefs.end();
+  return ok;
+}
+
+}  // namespace settings

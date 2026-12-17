@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include <stdint.h>
 
 // Everything that is changed from the web UI and kept across reboots.
 // Angles are platform degrees, speeds deg/s, torque in hoverboard command units.
@@ -27,6 +27,7 @@ struct Tuning {
   float tripSpeed;       // deg/s, motors are cut above this (runaway protection)
 
   static Tuning defaults();
+  // Clamped to the allowed ranges; a non-finite value (NaN, inf) becomes its default.
   Tuning sanitized() const;
   bool operator==(const Tuning& o) const;
   bool operator!=(const Tuning& o) const { return !(*this == o); }
@@ -41,6 +42,7 @@ struct Program {
   bool autostart;   // start the program after power-on
 
   static Program defaults();
+  // Clamped to the allowed ranges; a non-finite speed becomes the default.
   Program sanitized() const;
   bool operator==(const Program& o) const;
   bool operator!=(const Program& o) const { return !(*this == o); }
@@ -54,6 +56,7 @@ struct Settings {
   static Settings defaults();
 };
 
+// Persistence (settings_nvs.cpp).
 namespace settings {
 
 // Load from NVS; falls back to defaults for anything missing or stored by an older layout.

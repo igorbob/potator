@@ -11,9 +11,7 @@ enum class State : uint8_t { Connecting, Station, AccessPoint };
 void begin();
 void loop(uint32_t now);
 
-State state();
 const char* stateName();
-String ip();
 int rssi();  // 0 when not in station mode
 
 }  // namespace net

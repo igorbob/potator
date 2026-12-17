@@ -59,8 +59,6 @@ void loop(uint32_t now) {
   }
 }
 
-State state() { return state_; }
-
 const char* stateName() {
   switch (state_) {
     case State::Connecting: return "connecting";
@@ -68,11 +66,6 @@ const char* stateName() {
     case State::AccessPoint: return "ap";
   }
   return "?";
-}
-
-String ip() {
-  if (state_ == State::AccessPoint) return WiFi.softAPIP().toString();
-  return WiFi.localIP().toString();
 }
 
 int rssi() { return state_ == State::Station ? WiFi.RSSI() : 0; }

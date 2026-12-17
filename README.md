@@ -78,6 +78,15 @@ are cut, with a message in the UI, when any of these happen:
 - the speed goes above *trip speed*
 - the platform speeds up against the applied torque (sensor direction wrong, or someone pushing)
 
+Also:
+- With no hoverboard connected, every mode pauses (zero torque, shown as *PAUSED* in the UI). When a
+  board comes back, the platform ramps up again from its actual speed instead of jumping.
+- Each hoverboard cuts its own motors when it hears no command for 0.8 s, and the controller
+  reboots if its main loop hangs for 5 s. The Status card shows why it last restarted.
+- Values that are not finite numbers (NaN, infinity) are refused, both from the web UI and from
+  flash. While an OTA update runs, only stop and release are accepted.
+- If sensor reads keep failing, the I2C bus is restarted (at most once a second).
+
 Tuning values, the program and the zero angle are saved in flash. Compile-time settings (pins, hard
 limits, sensor direction, timings) are in [controller/include/config.h](controller/include/config.h).
 
@@ -105,20 +114,39 @@ limits, sensor direction, timings) are in [controller/include/config.h](controll
 | File | Responsibility |
 |------|----------------|
 | [main.cpp](controller/src/main.cpp) | setup/loop, 200 Hz control step, wires the modules together |
-| [angle_sensor.*](controller/src/angle_sensor.h) | AS5600 reading, multi-turn position, speed observer, health |
-| [hoverboard.*](controller/src/hoverboard.h) | UART protocol for one hoverboard, baud-rate detection |
+| [angle_sensor.*](controller/src/angle_sensor.h) | AS5600 over I2C, magnet health, bus recovery |
+| [position_tracker.*](controller/src/position_tracker.h) | multi-turn position, glitch filter, speed observer (pure logic) |
+| [hoverboard.*](controller/src/hoverboard.h) | UART link to one hoverboard, baud-rate detection |
+| [hoverboard_protocol.*](controller/src/hoverboard_protocol.h) | command/feedback frames and parser (pure logic) |
 | [control.*](controller/src/control.h) | speed loop (PID + feedforward), ramps, angle profile (pure math) |
 | [motion.*](controller/src/motion.h) | modes, spin program, watchdog, faults → torque (pure logic) |
-| [settings.*](controller/src/settings.h) | tuning, program, zero offset; NVS persistence |
+| [settings.*](controller/src/settings.h) | tuning, program, zero offset, validation (pure logic) |
+| [settings_nvs.cpp](controller/src/settings_nvs.cpp) | settings persistence in NVS |
+| [util.h](controller/src/util.h) | clamp and angle-wrap helpers |
 | [commands.*](controller/src/commands.h) | queue from the web task to the main loop |
 | [net.*](controller/src/net.h) | Wi-Fi station with access-point fallback, mDNS |
 | [web.*](controller/src/web.h) | static web UI, WebSocket protocol (documented in web.h), OTA |
 | [status_led.*](controller/src/status_led.h) | link LEDs and RGB status LED |
 | [data/](controller/data/) | web UI |
 | [boards/](controller/boards/) | PlatformIO board definition for the ESP32-S3 SuperMini |
+| [test/](controller/test/) | unit tests and a closed-loop simulation, run on the computer |
 
 Web requests arrive on the async TCP task. They are turned into `Command`s and queued, so all
 motion state is only touched from `loop()`.
+
+### Tests
+
+The modules marked *pure logic* don't touch hardware, so they are tested on the computer (needs
+gcc or clang). From `controller/`:
+
+```sh
+pio test -e native
+```
+
+`test_motion` also drives the real control code against a simulated platform (inertia, friction,
+the hoverboard's command smoothing, 12-bit sensor) for speed holding, angle moves, stopping, a
+wrong sensor direction and a lost hoverboard link. The simulated platform is not tuned to the real
+one: the tests check behaviour (no overshoot, no wind-up, faults trip), not your gains.
 
 ## Hoverboard firmware
 

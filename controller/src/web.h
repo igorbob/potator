@@ -25,6 +25,7 @@
 //   {"type":"program","delay_s":s,"duration_s":s,"speed":dps,"cycles":n,"autostart":bool}
 //   {"type":"program_start"}                       run the program from the start
 //   {"type":"spin_now"}                            run the program, skipping the wait
+// Numbers must be finite. While an OTA update runs, only ping/stop/release are accepted.
 //
 // Device -> client:
 //   {"type":"t", ...}         telemetry for the live chart, every TELEMETRY_INTERVAL_MS
@@ -32,12 +33,20 @@
 //   {"type":"settings", ...}  on connect and after a change
 namespace web {
 
+// Control loop timing, for spotting a main loop that is too slow.
+struct LoopTiming {
+  uint32_t maxStepGapUs = 0;  // longest time between two control steps
+  uint32_t lateSteps = 0;     // steps that came more than two periods after the previous one
+};
+
 struct View {
   const Motion& motion;
   const AngleSensor& sensor;
   Hoverboard* const* boards;
   size_t numBoards;
   double position;  // deg, zero offset applied
+  LoopTiming timing;
+  const char* resetReason;  // why the controller last restarted
 };
 
 void begin();

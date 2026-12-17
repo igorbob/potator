@@ -6,7 +6,7 @@
 #include "settings.h"
 
 // Decides the torque to send to the hoverboards. Pure logic: no I/O, time and the sensor
-// reading are passed in, so it can be unit tested off-target.
+// reading are passed in, so it is unit tested off-target (test/test_motion).
 //
 // Modes:
 //   idle      no torque, the platform can be turned by hand
@@ -19,9 +19,13 @@
 //             friction while commissioning
 //   program   wait delay -> spin at speed for duration -> repeat cycles times
 //
-// Speed and torque mode stop when no web client is heard from for MANUAL_WATCHDOG_MS.
-// A sensor fault, overspeed, or the platform speeding up against the applied torque cuts
-// the torque and goes to idle, with the reason in fault(). The next motion command clears it.
+// Safety:
+// - Speed and torque mode stop when no web client is heard from for MANUAL_WATCHDOG_MS.
+// - A sensor fault, overspeed, or the platform speeding up against the applied torque cuts
+//   the torque and goes to idle, with the reason in fault(). The next motion command clears it.
+// - With no hoverboard connected, every mode pauses (zero torque, see paused()); it carries
+//   on from the measured speed when a board comes back.
+// - Commands with a non-finite value (NaN, inf) are refused.
 class Motion {
  public:
   enum class Mode : uint8_t { Idle, Stopping, Speed, Angle, Torque, Program };
@@ -31,10 +35,11 @@ class Motion {
 
   struct Input {
     uint32_t nowMs;
-    float dt;          // seconds since the previous update
-    double position;   // deg, continuous, zero offset applied
-    float velocity;    // deg/s
+    float dt;              // seconds since the previous update
+    double position;       // deg, continuous, zero offset applied
+    float velocity;        // deg/s
     bool sensorOk;
+    bool boardConnected;   // at least one hoverboard is connected
   };
 
   void begin(const Tuning& tuning, const Program& program, uint32_t now);
@@ -44,12 +49,12 @@ class Motion {
   const Tuning& tuning() const { return tuning_; }
   const Program& program() const { return program_; }
 
-  // ---- commands (main loop only)
+  // ---- commands (main loop only). Those returning bool return false when refused.
   void stop();     // brake to standstill, then idle
   void release();  // cut the torque now; the platform coasts
-  void setSpeed(float dps, uint32_t now);
-  void setTorque(float torque, uint32_t now);
-  bool goToAngle(float angle, Direction dir);  // angle in [0, 360)
+  bool setSpeed(float dps, uint32_t now);
+  bool setTorque(float torque, uint32_t now);
+  bool goToAngle(float angle, Direction dir);  // angle in [0, 360); needs the sensor
   bool moveBy(float degrees);                  // relative to the current target or position
   void startProgram(uint32_t now);             // from the start: wait, then spin
   void startSpinNow(uint32_t now);             // program, skipping the wait
@@ -72,9 +77,10 @@ class Motion {
   double targetPosition() const { return targetPos_; }
   bool atTarget() const { return atTarget_; }
   bool released() const { return released_; }
+  bool paused() const { return paused_; }           // waiting for a hoverboard
   uint16_t completedCycles() const { return completedCycles_; }
   uint32_t phaseRemainingMs(uint32_t now) const;
-  const SpeedLoop& speedLoop() const { return loop_; }
+  const SpeedLoop& speedLoop() const { return speedLoop_; }
 
   static const char* modeName(Mode m);
   static const char* phaseName(Phase p);
@@ -84,16 +90,19 @@ class Motion {
   void enterMode(Mode m);
   void enterPhase(Phase p, uint32_t now);
   void trip(Fault f);
+  void startMove(double target);
+  void checkRunaway(const Input& in);
   void advanceProgram(uint32_t now);
   int16_t runSpeed(const Input& in, float target, float accel, float decel);
   int16_t runAngle(const Input& in);
 
   Tuning tuning_ = Tuning::defaults();
   Program program_ = Program::defaults();
-  SpeedLoop loop_;
+  SpeedLoop speedLoop_;
 
   Mode mode_ = Mode::Idle;
   Fault fault_ = Fault::None;
+  bool paused_ = false;
 
   float manualSpeed_ = 0.0f;
   float manualTorque_ = 0.0f;
@@ -105,8 +114,8 @@ class Motion {
 
   // Released at standstill (speed/program/stopping) or at target (angle).
   bool released_ = false;
-  bool still_ = false;
-  uint32_t stillSinceMs_ = 0;
+  bool settling_ = false;  // setpoint 0 and slower than STOPPED_DPS since settlingSinceMs_
+  uint32_t settlingSinceMs_ = 0;
 
   double targetPos_ = 0.0;
   bool atTarget_ = false;
@@ -115,9 +124,9 @@ class Motion {
   uint32_t phaseStartMs_ = 0;
   uint16_t completedCycles_ = 0;
 
-  // Runaway check.
+  // Runaway check: lowest speed since the platform started moving against the torque.
   bool opposing_ = false;
-  float opposingStartSpeed_ = 0.0f;
+  float opposingMinSpeed_ = 0.0f;
 
   // Latest inputs, for commands that need the current position.
   double position_ = 0.0;

@@ -2,11 +2,12 @@
 
 #include <math.h>
 
-#include "config.h"
+#include <algorithm>
 
-namespace {
-float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
-}  // namespace
+#include "config.h"
+#include "util.h"
+
+using util::clampf;
 
 void SpeedLoop::reset() {
   i_ = p_ = d_ = ff_ = 0.0f;
@@ -30,10 +31,10 @@ int16_t SpeedLoop::update(float vRef, float v, float dt, const Tuning& t) {
   float out = ff_ + p_ + i_ + d_;
   if (out > t.torqueMax) {
     out = t.torqueMax;
-    if (e > 0) i_ = min(i_, iPrev);  // saturated: don't wind up further
+    if (e > 0) i_ = std::min(i_, iPrev);  // saturated: don't wind up further
   } else if (out < -t.torqueMax) {
     out = -t.torqueMax;
-    if (e < 0) i_ = max(i_, iPrev);
+    if (e < 0) i_ = std::max(i_, iPrev);
   }
   return static_cast<int16_t>(lroundf(out));
 }
@@ -49,7 +50,7 @@ float slew(float current, float target, float accel, float decel, float dt) {
 float angleProfileSpeed(float err, const Tuning& t) {
   const float dist = fabsf(err);
   float v = t.posKp * dist;
-  v = min(v, sqrtf(2.0f * t.accel * dist));
-  v = min(v, t.maxSpeed);
+  v = std::min(v, sqrtf(2.0f * t.accel * dist));
+  v = std::min(v, t.maxSpeed);
   return err >= 0 ? v : -v;
 }

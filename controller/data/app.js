@@ -333,6 +333,7 @@ function renderStatus(st) {
   if (st.mode === 'angle') sub = st.at_target ? `at ${fmt(st.target_angle, 1)}°` : `→ ${fmt(st.target_angle, 1)}°`;
   else if (st.mode === 'speed' || st.mode === 'program') sub = `target ${fmt(st.speed_target, 1)} deg/s`;
   if (st.released && st.mode !== 'idle') sub += (sub ? ' · ' : '') + 'released';
+  if (st.paused) sub += (sub ? ' · ' : '') + 'PAUSED: no hoverboard connected';
   $('mode-sub').textContent = sub;
 
   for (const btn of document.querySelectorAll('.tabs button')) {
@@ -353,7 +354,7 @@ function renderStatus(st) {
   $('sensor').innerHTML = `
     <div class="name">Angle sensor · ${s.ok ? 'ok' : 'NO READING'}</div>
     <div>magnet ${s.magnet} · raw ${s.raw}</div>
-    <div>read errors ${s.read_errors} · glitches ${s.glitches}</div>`;
+    <div>read errors ${s.read_errors} · glitches ${s.glitches} · bus resets ${s.bus_resets}</div>`;
 
   $('boards').innerHTML = st.boards.map((b) => `
     <div class="board ${b.connected ? 'ok' : 'bad'}">
@@ -364,6 +365,10 @@ function renderStatus(st) {
 
   $('wifi').textContent = st.wifi + (st.rssi ? ` (${st.rssi} dBm)` : '');
   $('uptime').textContent = fmtDuration(st.uptime_s);
+  $('reset-reason').textContent = st.reset_reason;
+  // Control steps should come every 5 ms; a slow main loop shows up here first.
+  $('loop-timing').textContent = `max ${fmt(st.loop.max_gap_ms, 1)} ms` +
+    (st.loop.late_steps ? ` · ${st.loop.late_steps} late` : '');
 }
 
 // ------------------------------------------------------------ tabs
