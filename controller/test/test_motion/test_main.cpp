@@ -66,11 +66,12 @@ struct Platform {
   int16_t maxTorque = 0;     // largest |torque| since resetStats()
   double maxVel = 0.0;       // largest |vel| since resetStats()
 
-  explicit Platform(const Tuning& t = Tuning::defaults()) {
+  // learnedWheels: the wheel ratios are known (else the odometry starts at the nominal ones).
+  explicit Platform(const Tuning& t = Tuning::defaults(), bool learnedWheels = true) {
     tracker.setBandwidth(t.velBandwidthHz);
     odo.setBandwidth(t.velBandwidthHz);
-    const float ratios[4] = {1.16f, -1.16f, 1.15f, -1.17f};
-    odo.setRatios(ratios);
+    const float ratios[4] = {1.16f, 1.16f, 1.15f, 1.17f};
+    if (learnedWheels) odo.setRatios(ratios);
     m.begin(t, Program::defaults(), now);
     step();  // first sensor reading
   }
@@ -102,7 +103,7 @@ struct Platform {
     uint16_t raw = static_cast<uint16_t>(frac * 4096) % 4096;
     tracker.update(now, DT, sensorWorks ? &raw : nullptr);
     if (useOdometry) {
-      const double ratios[4] = {1.16, -1.16, 1.15, -1.17};
+      const double ratios[4] = {1.16, 1.16, 1.15, 1.17};
       if (now % 10 == 0) {
         for (int i = 0; i < 4; i++) counts[i] = (int32_t)floor((pos + wheelSpin) / ratios[i]);
       }
@@ -119,6 +120,8 @@ struct Platform {
       }
       odo.update(oi);
       zero += odo.takeOffsetCorrection();
+      const double shift = odo.takeFrameShift();
+      if (shift != 0.0) m.shiftPosition(-shift);
     }
     const Motion::Input in = useOdometry
         ? Motion::Input{now, DT, odo.position() - zero, odo.velocity(), odo.ok(), boardsConnected,
@@ -515,6 +518,47 @@ void test_sim_speed_holds_on_the_wheels_when_the_sensor_fails() {
   TEST_ASSERT_FLOAT_WITHIN(3.0, 45.0, p.pos - start);
 }
 
+// No angle sensor at all: the wheels at their nominal ratio, positions relative.
+Platform withoutSensor() {
+  Platform p(Tuning::defaults(), /*learnedWheels=*/false);
+  p.pos = 123.0;  // relative 0 is not the sensor's 0
+  p.sensorWorks = false;
+  p.runMs(200);  // the first reading goes stale before the odometry sees it
+  p.useOdometry = true;
+  p.step();
+  return p;
+}
+
+void test_sim_runs_on_the_wheels_without_a_sensor() {
+  Platform p = withoutSensor();
+  TEST_ASSERT_TRUE(p.odo.wheelsReason() == Odometry::WheelsReason::NoSensor);
+  TEST_ASSERT_TRUE(p.m.setSpeed(20.0f, p.now));
+  p.runMsWithClient(8000);
+  TEST_ASSERT_EQUAL(Motion::Fault::None, p.m.fault());
+  TEST_ASSERT_FLOAT_WITHIN(1.5, 20.0, p.vel);  // within the nominal ratio's error
+  p.m.stop();
+  p.runMs(4000);
+  const double start = p.pos;
+  TEST_ASSERT_TRUE(p.m.moveBy(90.0f));
+  p.runMs(15000);
+  TEST_ASSERT_TRUE(p.m.atTarget());
+  TEST_ASSERT_FLOAT_WITHIN(3.0, 90.0, p.pos - start);
+}
+
+void test_sim_target_stays_put_when_the_sensor_turns_up() {
+  Platform p = withoutSensor();
+  TEST_ASSERT_TRUE(p.m.moveBy(60.0f));
+  p.runMs(12000);
+  TEST_ASSERT_TRUE(p.m.atTarget());
+  const double held = p.pos;
+  p.sensorWorks = true;  // e.g. a loose connector
+  p.runMs(3000);
+  TEST_ASSERT_TRUE(p.odo.absolute());
+  TEST_ASSERT_EQUAL(Motion::Fault::None, p.m.fault());
+  TEST_ASSERT_TRUE(p.m.atTarget());
+  TEST_ASSERT_FLOAT_WITHIN(1.5, held, p.pos);
+}
+
 void test_sim_blocked_platform_cuts_the_motors() {
   Platform p;
   p.useOdometry = true;
@@ -577,6 +621,8 @@ int main() {
   RUN_TEST(test_sim_wrong_sensor_direction_trips);
   RUN_TEST(test_sim_speed_holds_on_the_wheels_when_the_sensor_fails);
   RUN_TEST(test_sim_blocked_platform_cuts_the_motors);
+  RUN_TEST(test_sim_runs_on_the_wheels_without_a_sensor);
+  RUN_TEST(test_sim_target_stays_put_when_the_sensor_turns_up);
   RUN_TEST(test_sim_board_link_loss_resumes_gently);
   return UNITY_END();
 }

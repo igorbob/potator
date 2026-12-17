@@ -110,6 +110,7 @@ wheels are a second, independent opinion. Either can slip, so they vote
 | the sensor disagrees with most wheels | the magnet belt slipped: the zero is corrected by the difference, the motion carries on |
 | the belt keeps slipping (3 times in 10 s) | runs on the wheels; back to the sensor once it agrees again for 10 s and 30° |
 | the sensor fails | runs on the wheels; back to the sensor when it returns |
+| no sensor at all | runs on the wheels, angles relative (see below) |
 | the wheels turn, the sensor doesn't move | blocked: the motors are cut |
 
 While it runs on the wheels the UI shows an amber banner. After a slipping belt, or more than a
@@ -118,7 +119,8 @@ the zero again.
 
 Each wheel's ratio (platform degrees per hall edge) is learned while the sensor is trusted: the
 first half turn, then refined as it runs, and saved in flash. A wheel that keeps disagreeing is
-learned again by itself (e.g. after a tyre change). The **Position** box on the
+learned again by itself (e.g. after a tyre change). Until a wheel is learned it is only used when
+there is nothing better, at the nominal ratio from the wheel size. The **Position** box on the
 Status card shows the source, belt slips and corrections, and per wheel its ratio, its present
 deviation and its slip count. **Relearn wheel ratios** starts over.
 
@@ -129,6 +131,25 @@ Limits:
 - All wheels slipping alike (braking too hard) looks like the belt slipping.
 - It needs the extended feedback of the modified hoverboard firmware below. With upstream firmware
   everything works as before, on the sensor alone.
+
+#### Without the angle sensor
+
+The magnet is not required. Without it, every mode runs on the wheels:
+- Angles are relative: 0° is where the platform was at power-on, or where you last pressed *Make
+  the current angle 0°*. That zero lasts until the next power-on. The magnet's stored zero is left
+  alone.
+- Wheels that have never been learned use the nominal ratio from `WHEEL_DIAMETER_M` and
+  `WHEEL_TRACK_RADIUS_M`. Speeds and angles are then a few percent off, as far as the real rolling
+  diameter differs from 16.5 cm. Once the magnet has taught them, the learned ratios are used.
+- Nothing notices a blocked platform or wheels slipping on the base. Wheels that slip on their
+  own are still outvoted by the others.
+- If the sensor turns up later, angles become absolute again. A target the platform is holding
+  stays where it is on the platform.
+
+Before closed loop, check the wheel direction in the **Torque** tab: a positive torque must give a
+positive speed. If it doesn't, the counters run the other way from what `WHEEL_COUNT_SIGN` in
+config.h assumes (all +1, from the firmware's motor mapping): closed loop would stop with a direction
+fault. A single wheel the wrong way shows up as that wheel slipping all the time.
 
 ### Commissioning and tuning
 

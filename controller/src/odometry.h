@@ -21,10 +21,15 @@
 //                                     the platform is stuck, or the belt slips completely.
 //                                     Motion cuts the motors
 //   sensor fails                      run on the wheels; back to the sensor when it returns
+//   no sensor since power-on          run on the wheels, positions relative (absolute() false):
+//                                     where setRelativePosition put them. Absolute as soon as
+//                                     the sensor gives a position (takeFrameShift)
 //
 // Wheel ratios (platform degrees per hall count, signed) are learned while the sensor is
-// trusted, per wheel, and can be stored (setRatios). Until a wheel has been learned over
-// ODO_CALIBRATED_DEG of travel it is not used.
+// trusted, per wheel, and can be stored (setRatios). A wheel counts as learned after
+// ODO_CALIBRATED_DEG of travel. Until then it is only used when there is nothing better (no
+// trusted sensor, fewer than ODO_MIN_WHEELS learned wheels), at the nominal ratio from the
+// geometry in config.h, signed by WHEEL_COUNT_SIGN.
 //
 // Limits: wheels only check the sensor over a limited travel, so a belt that creeps slowly
 // (less than ~ODO_SLIP_DEG per ODO_TRAVEL_WINDOW_DEG) goes unnoticed; for a while after a slip
@@ -36,7 +41,7 @@ class Odometry {
   static constexpr size_t NUM_WHEELS = 4;  // hoverboard 1 left, right; hoverboard 2 left, right
 
   enum class Source : uint8_t { None, Sensor, Wheels };
-  enum class WheelsReason : uint8_t { None, SensorLost, SensorSlipping };
+  enum class WheelsReason : uint8_t { None, SensorLost, SensorSlipping, NoSensor };
 
   struct WheelInput {
     bool valid = false;  // board connected, extended feedback, recent
@@ -56,7 +61,8 @@ class Odometry {
   struct WheelInfo {
     bool active;        // calibrated and counting: used
     bool calibrated;
-    float ratio;        // platform deg per hall count (0 = not known yet)
+    bool nominal;       // used at the nominal ratio (not learned yet)
+    float ratio;        // learned platform deg per hall count (0 = not known yet)
     float learnedDeg;   // travel the ratio was learned over
     float deviation;    // deg, recent disagreement with the reference
     uint32_t slips;
@@ -77,6 +83,14 @@ class Odometry {
   bool ok() const { return source_ != Source::None; }
   // deg, continuous, in the sensor's frame (subtract the zero offset as for the sensor).
   double position() const { return position_; }
+  // The sensor has given a position since power-on. Until then positions are relative.
+  bool absolute() const { return havePosition_; }
+  // While positions are relative: makes the present position pos. Refused (false) once they
+  // are absolute.
+  bool setRelativePosition(double pos);
+  // Degrees the position jumped since the last call when it became absolute: what was
+  // relative to the old position (a target) moves by as much.
+  double takeFrameShift();
   float velocity() const { return velocity_; }
   // True in the step where a blocked platform was detected (Motion then trips).
   bool blocked() const { return blocked_; }
@@ -92,6 +106,8 @@ class Odometry {
 
   uint32_t sensorSlips() const { return sensorSlips_; }
   double lastCorrection() const { return lastCorrection_; }
+  // How far the wheels were off (within a turn) when the sensor last took over from them.
+  double returnGap() const { return returnGap_; }
   uint32_t blockedEvents() const { return blockedEvents_; }
   size_t activeWheels() const { return activeCount_; }
   float wheelVelocity() const { return observer_.velocity(); }
@@ -131,6 +147,8 @@ class Odometry {
   };
 
   bool joining(const Wheel& w) const { return w.active && (!w.wasActive || w.fresh); }
+  double usedRatio(size_t i) const;
+  void returnToSensor(const Input& in);
   void countWheels(const Input& in);
   void learn(const Input& in, bool ok, double dS);
   void startWindow();
@@ -144,10 +162,12 @@ class Odometry {
   bool slipStorm(uint32_t now) const;
   void selectSource(const Input& in, double dS, bool sensorStep);
   void enterWheels(const Input& in, WheelsReason reason);
-  void enterSensor(const Input& in);
+  void enterSensor(double correction);
 
   Wheel wheels_[NUM_WHEELS];
   size_t activeCount_ = 0;
+  bool nominal_ = false;      // wheels without a learned ratio are used, at the nominal one
+  bool usedNominal_ = false;  // ... and were, since running on the wheels
 
   Source source_ = Source::None;
   WheelsReason reason_ = WheelsReason::None;
@@ -186,6 +206,8 @@ class Odometry {
   double tailTravel_ = 0.0;  // travel left in which a smaller disagreement still counts
   double creepSum_ = 0.0;    // corrections for creep since the last counted slip
   double offsetCorrection_ = 0.0;
+  double frameShift_ = 0.0;
+  double returnGap_ = 0.0;
   bool headingUncertain_ = false;
 
   // Blocked platform: wheel and sensor travel over the last ODO_BLOCKED_WINDOW_DEG.

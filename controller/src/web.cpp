@@ -303,6 +303,7 @@ void sendStatus(const View& v, uint32_t now) {
   JsonObject pos = doc["position"].to<JsonObject>();
   pos["source"] = Odometry::sourceName(odo.source());
   pos["reason"] = Odometry::reasonName(odo.wheelsReason());
+  pos["relative"] = !odo.absolute();
   pos["heading_uncertain"] = odo.headingUncertain();
   pos["belt_slips"] = odo.sensorSlips();
   pos["last_correction"] = rounded(odo.lastCorrection(), 2);
@@ -319,6 +320,7 @@ void sendStatus(const View& v, uint32_t now) {
     JsonObject o = wheels.add<JsonObject>();
     o["active"] = w.active;
     o["calibrated"] = w.calibrated;
+    o["nominal"] = w.nominal;
     o["ratio"] = rounded(w.ratio, 4);
     o["learned"] = rounded(std::min(1.0f, w.learnedDeg / config::ODO_CALIBRATED_DEG), 2);
     o["deviation"] = rounded(w.deviation, 2);

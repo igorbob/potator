@@ -405,6 +405,12 @@ function renderPosition(p) {
   const warn = $('warning');
   const warnings = [];
   if (p.source === 'wheels') warnings.push(`Running on wheel odometry: ${p.reason}.`);
+  if (p.relative) {
+    warnings.push('Angles are relative: 0° is where the platform was at power-on, or where the zero was last set.');
+  }
+  if (p.wheels.some((w) => w.nominal)) {
+    warnings.push('Wheel ratios not learned yet (needs the angle sensor): angles from the nominal wheel size, a few % off.');
+  }
   if (p.heading_uncertain) warnings.push('Heading may be off by a few degrees: set the zero again when convenient.');
   warn.hidden = warnings.length === 0;
   warn.textContent = warnings.join(' ');
@@ -414,7 +420,7 @@ function renderPosition(p) {
   el.className = 'board ' + (p.source === 'sensor' ? (p.heading_uncertain ? 'warn' : 'ok') : p.source === 'wheels' ? 'warn' : 'bad');
   const rows = p.wheels.map((w, i) => `
     <tr><td>${WHEEL_NAMES[i]}</td>
-      <td>${w.calibrated ? w.ratio.toFixed(4) : (w.learned > 0 ? `learning ${Math.round(w.learned * 100)}%` : '–')}</td>
+      <td>${w.calibrated ? w.ratio.toFixed(4) : w.nominal ? 'nominal' : (w.learned > 0 ? `learning ${Math.round(w.learned * 100)}%` : '–')}</td>
       <td>${w.active ? fmt(w.deviation, 1) + '°' : '–'}</td>
       <td>${w.slips}</td></tr>`).join('');
   el.innerHTML = `

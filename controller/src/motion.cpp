@@ -351,10 +351,11 @@ const char* Motion::phaseName(Phase p) {
 const char* Motion::faultName(Fault f) {
   switch (f) {
     case Fault::None: return "";
-    case Fault::Sensor: return "angle sensor lost";
+    case Fault::Sensor: return "no position: no angle sensor reading and no wheel counts";
     case Fault::Overspeed: return "overspeed";
     case Fault::Direction:
-      return "platform sped up against the motors: sensor direction wrong (SENSOR_INVERT) or pushed";
+      return "platform sped up against the motors: sensor direction wrong (SENSOR_INVERT), "
+             "wheel direction wrong (WHEEL_COUNT_SIGN, without the sensor), or pushed";
     case Fault::Blocked:
       return "wheels turn but the platform doesn't: blocked, or the magnet belt slips completely";
   }

@@ -85,10 +85,19 @@ constexpr float    SENSOR_MAX_BANDWIDTH_HZ = 20.0f;
 // They catch the magnet belt slipping, single wheels slipping and a blocked platform, and
 // take over when the sensor fails. See odometry.h.
 
-// Geometry, only for the first guess and a plausibility check: the ratio between wheel counts
-// and platform degrees is learned while the platform turns, per wheel.
+// Geometry: the ratio between wheel counts and platform degrees is learned per wheel while the
+// platform turns on the angle sensor. Until then (e.g. no sensor fitted) the wheels run at the
+// ratio from this geometry, so the angle is only as exact as these numbers: measure the rolling
+// diameter for better than ~2 %.
 constexpr float WHEEL_DIAMETER_M     = 0.165f;  // 6.5"
 constexpr float WHEEL_TRACK_RADIUS_M = 0.285f;  // pivot to wheel contact (wheel centres 57 cm apart)
+// Which way each wheel's counter runs when the platform turns the positive way, for that
+// geometric ratio (learned ratios carry their own sign). Order: HB1 left, HB1 right, HB2 left,
+// HB2 right. +1: the controller sends cmd1 = +torque, cmd2 = -torque, which the firmware
+// (TANK_STEERING) passes on as +torque to both motors, so every counter counts up under
+// positive torque, and positive torque is the positive direction (see SENSOR_INVERT).
+// Wrong signs show as a direction fault in closed loop, or wheels slipping all the time.
+constexpr int8_t WHEEL_COUNT_SIGN[4] = {1, 1, 1, 1};
 // A learned ratio more than this factor away from the geometric one is rejected.
 constexpr float ODO_RATIO_TOLERANCE = 1.5f;
 

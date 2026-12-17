@@ -149,6 +149,15 @@ void handleCommand(const Command& cmd, uint32_t now) {
         Serial.println("[main] zero: no position (sensor and wheels)");
         break;
       }
+      if (!odometry.absolute()) {
+        // No angle sensor since power-on: positions are relative, so make this one 0. The
+        // stored zero offset is the sensor's and stays as it is.
+        const double here = platformPosition();
+        odometry.setRelativePosition(odometry.position() - here);
+        motion.shiftPosition(here);
+        odometryEvent(now, "zero set here (no angle sensor: until the next power-on)");
+        break;
+      }
       const double oldOffset = activeSettings.zeroOffset;
       // Only the angle within a turn matters; keeping the offset in [0, 360) keeps it small.
       // The platform then reads a whole number of turns, i.e. 0 degrees.
@@ -240,6 +249,13 @@ void applyOdometry(uint32_t now) {
     activeSettings.zeroOffset += correction;
     settingsChanged(now);
   }
+  // The angle sensor turned up after running without: the position jumped from relative to
+  // absolute. A target stays where it was on the platform.
+  const double frameShift = odometry.takeFrameShift();
+  if (frameShift != 0.0) {
+    motion.shiftPosition(-frameShift);
+    odometryEvent(now, "angle sensor found: angles are absolute again");
+  }
 
   if (odometry.sensorSlips() != lastSlips) {
     lastSlips = odometry.sensorSlips();
@@ -263,12 +279,12 @@ void applyOdometry(uint32_t now) {
     if (lastSource == Odometry::Source::Wheels) {
       odometryEvent(now, "running on the wheels: %s",
                     Odometry::reasonName(odometry.wheelsReason()));
-    } else if (lastSource == Odometry::Source::Sensor && from == Odometry::Source::Wheels) {
-      // Whole turns the sensor lost count of while away don't matter here.
-      odometryEvent(now, "back on the angle sensor (%.1f deg apart)",
-                    correction - 360.0 * round(correction / 360.0));
+    } else if (lastSource == Odometry::Source::Sensor && from == Odometry::Source::Wheels &&
+               frameShift == 0.0) {
+      odometryEvent(now, "back on the angle sensor (the wheels were %.1f deg off)",
+                    odometry.returnGap());
     } else if (lastSource == Odometry::Source::None && from != Odometry::Source::None) {
-      odometryEvent(now, "no position: angle sensor lost and too few learned wheels");
+      odometryEvent(now, "no position: no angle sensor and no wheel counts");
     }
   }
 }
@@ -373,6 +389,8 @@ void setup() {
   savedRatios = settings::loadWheelRatios();
   odometry.setRatios(savedRatios.ratio);
   odometry.setBandwidth(activeSettings.tuning.velBandwidthHz);
+  // Without the angle sensor the platform reads 0 at power-on.
+  odometry.setRelativePosition(activeSettings.zeroOffset);
 
   commands::begin();
   net::begin();

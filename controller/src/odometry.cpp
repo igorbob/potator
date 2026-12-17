@@ -108,9 +108,28 @@ double Odometry::takeOffsetCorrection() {
   return c;
 }
 
+double Odometry::takeFrameShift() {
+  const double s = frameShift_;
+  frameShift_ = 0.0;
+  return s;
+}
+
+bool Odometry::setRelativePosition(double pos) {
+  if (havePosition_) return false;
+  if (source_ == Source::Wheels) h_ += pos - position_;
+  position_ = pos;
+  return true;
+}
+
 Odometry::WheelInfo Odometry::wheel(size_t i) const {
   const Wheel& w = wheels_[i];
-  return {w.active, w.calibrated, w.ratio, w.learnedDeg, w.deviation, w.slips};
+  return {w.active, w.calibrated, w.active && !w.calibrated, w.ratio, w.learnedDeg, w.deviation,
+          w.slips};
+}
+
+double Odometry::usedRatio(size_t i) const {
+  const Wheel& w = wheels_[i];
+  return w.calibrated ? w.ratio : config::WHEEL_COUNT_SIGN[i] * nominalRatio();
 }
 
 // ---------------------------------------------------------------- step
@@ -155,6 +174,12 @@ void Odometry::update(const Input& in) {
 }
 
 void Odometry::countWheels(const Input& in) {
+  // Wheels without a learned ratio run at the nominal one when there is nothing better: no
+  // trusted sensor, too few learned wheels.
+  size_t learned = 0;
+  for (size_t i = 0; i < NUM_WHEELS; i++) learned += in.wheels[i].valid && wheels_[i].calibrated;
+  nominal_ = (!in.sensorOk || source_ == Source::Wheels) && learned < config::ODO_MIN_WHEELS;
+
   activeCount_ = 0;
   for (size_t i = 0; i < NUM_WHEELS; i++) {
     Wheel& w = wheels_[i];
@@ -175,13 +200,14 @@ void Odometry::countWheels(const Input& in) {
     }
     const int32_t dc = wi.count - w.prevCount;
     w.prevCount = wi.count;
-    w.pos += static_cast<double>(w.ratio) * dc;
+    w.pos += usedRatio(i) * dc;
     // The count is ageS old: move it on to the present at the wheels' own speed.
     const double now = w.pos + (consensusValid_ ? observer_.velocity() : 0.0f) * wi.ageS;
     w.dNow = w.fresh ? 0.0 : now - w.now;
     w.now = now;
-    w.active = w.calibrated;
+    w.active = w.calibrated || nominal_;
     activeCount_ += w.active;
+    if (w.active && !w.calibrated && source_ == Source::Wheels) usedNominal_ = true;
   }
 }
 
@@ -440,17 +466,32 @@ void Odometry::enterWheels(const Input& in, WheelsReason reason) {
   // moved on by this step's dPw_).
   h_ = in.sensorOk ? in.sensorPos - pw_ : position_ - (pw_ - dPw_);
   wheelsEnteredPw_ = pw_;
+  usedNominal_ = false;
   trusting_ = false;
   blocked_ = false;
   if (reason == WheelsReason::SensorSlipping) headingUncertain_ = true;
 }
 
-void Odometry::enterSensor(const Input& in) {
-  if (source_ == Source::Wheels) {
-    // Pick up the sensor where the wheels left off: the difference goes into the zero offset.
-    // It includes whole turns the sensor may have lost count of while it was away.
-    correct(in.sensorPos - (pw_ + h_));
-    if (fabs(pw_ - wheelsEnteredPw_) > config::ODO_TRAVEL_WINDOW_DEG) headingUncertain_ = true;
+// Back from the wheels to the sensor. The difference goes into the zero offset, so the
+// position goes on smoothly. Whole turns only after wheels at the nominal ratio: they were not
+// that exact, while the sensor's angle within a turn still is (unless the belt slipped
+// meanwhile, which can't be told then).
+void Odometry::returnToSensor(const Input& in) {
+  const double e = in.sensorPos - (pw_ + h_);
+  const double turns = 360.0 * round(e / 360.0);
+  returnGap_ = e - turns;
+  enterSensor(usedNominal_ ? turns : e);
+}
+
+// correction: what goes into the zero offset, including whole turns the sensor may have lost
+// count of while it was away.
+void Odometry::enterSensor(double correction) {
+  if (correction != 0.0) {
+    correct(correction);
+    // The wheels' error over a long way is in it now.
+    if (!usedNominal_ && fabs(pw_ - wheelsEnteredPw_) > config::ODO_TRAVEL_WINDOW_DEG) {
+      headingUncertain_ = true;
+    }
   }
   source_ = Source::Sensor;
   reason_ = WheelsReason::None;
@@ -467,8 +508,13 @@ void Odometry::selectSource(const Input& in, double dS, bool sensorStep) {
 
   switch (source_) {
     case Source::None:
-      if (in.sensorOk) enterSensor(in);
-      else if (wheelsUsable && havePosition_) enterWheels(in, WheelsReason::SensorLost);
+      if (in.sensorOk) {
+        enterSensor(0.0);
+      } else if (wheelsUsable) {
+        // It may have moved while there was no position at all.
+        if (havePosition_) headingUncertain_ = true;
+        enterWheels(in, havePosition_ ? WheelsReason::SensorLost : WheelsReason::NoSensor);
+      }
       break;
 
     case Source::Sensor:
@@ -483,8 +529,16 @@ void Odometry::selectSource(const Input& in, double dS, bool sensorStep) {
       break;
 
     case Source::Wheels: {
+      if (in.sensorOk && !havePosition_) {
+        // The first sensor position since power-on: from here positions are absolute. The
+        // zero offset (the sensor's) stays; what was relative follows the jump.
+        frameShift_ += in.sensorPos - position_;
+        headingUncertain_ = false;
+        enterSensor(0.0);
+        break;
+      }
       if (!wheelsUsable) {
-        if (in.sensorOk) enterSensor(in);
+        if (in.sensorOk) returnToSensor(in);
         else source_ = Source::None;
         break;
       }
@@ -494,11 +548,13 @@ void Odometry::selectSource(const Input& in, double dS, bool sensorStep) {
       }
       if (!sensorStep) {
         // The sensor is back. If it was only lost (not slipping) and still agrees with the
-        // wheels, apart from whole turns it may have missed, take it straight back.
+        // wheels, apart from whole turns it may have missed, take it straight back. Wheels at
+        // the nominal ratio know less than the sensor: take it back anyway.
         const double e = in.sensorPos - (pw_ + h_);
         const double offTurns = e - 360.0 * round(e / 360.0);
-        if (reason_ == WheelsReason::SensorLost && fabs(offTurns) <= config::ODO_SLIP_DEG) {
-          enterSensor(in);
+        if (reason_ == WheelsReason::SensorLost &&
+            (usedNominal_ || fabs(offTurns) <= config::ODO_SLIP_DEG)) {
+          returnToSensor(in);
           break;
         }
       }
@@ -521,7 +577,7 @@ void Odometry::selectSource(const Input& in, double dS, bool sensorStep) {
       trustTravel_ += fabs(dS);
       if (in.nowMs - trustSinceMs_ >= config::ODO_SENSOR_TRUST_MS &&
           trustTravel_ >= config::ODO_SENSOR_TRUST_DEG) {
-        enterSensor(in);
+        returnToSensor(in);
       }
       break;
     }
@@ -544,6 +600,7 @@ const char* Odometry::reasonName(WheelsReason r) {
     case WheelsReason::None: return "";
     case WheelsReason::SensorLost: return "angle sensor lost";
     case WheelsReason::SensorSlipping: return "magnet belt slipping";
+    case WheelsReason::NoSensor: return "no angle sensor";
   }
   return "?";
 }

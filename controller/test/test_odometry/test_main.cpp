@@ -2,8 +2,9 @@
 // wheel slip, running on the wheels when the sensor fails, and a blocked platform.
 //
 // The simulated platform has a true angle; the sensor reads it through the belt (12-bit),
-// each wheel counts hall edges at its own ratio (signs differ, like mirrored motors), and the
-// boards report the counts every 10 ms, a few ms late.
+// each wheel counts hall edges at its own ratio (all count up when it turns the positive way,
+// as with the real firmware: see WHEEL_COUNT_SIGN), and the boards report the counts every
+// 10 ms, a few ms late.
 
 #include <math.h>
 #include <unity.h>
@@ -18,7 +19,7 @@ void tearDown() {}
 namespace {
 
 constexpr float DT = 0.005f;
-constexpr double TRUE_RATIO[4] = {1.151, -1.168, 1.162, -1.143};
+constexpr double TRUE_RATIO[4] = {1.151, 1.168, 1.162, 1.143};
 
 struct Sim {
   Odometry odo;
@@ -28,6 +29,7 @@ struct Sim {
   double sensorTurns = 0.0;  // whole turns the sensor lost count of
   double slip[4] = {0, 0, 0, 0};  // extra travel a wheel rolled on its own, deg of platform
   int32_t countOffset[4] = {0, 0, 0, 0};  // counter restarts
+  double tyres = 1.0;  // true ratios scaled by this: tyres bigger than the nominal 6.5"
   bool sensorOk = true;
   bool wasOk = true;
   bool boardOk[2] = {true, true};
@@ -63,7 +65,7 @@ struct Sim {
 
   void latch() {
     for (int i = 0; i < 4; i++) {
-      latched[i] = (int32_t)floor((angle + slip[i]) / TRUE_RATIO[i]) + countOffset[i];
+      latched[i] = (int32_t)floor((angle + slip[i]) / (TRUE_RATIO[i] * tyres)) + countOffset[i];
     }
     age = 0.003f;  // sampled 3 ms before it arrives
   }
@@ -153,15 +155,104 @@ void test_learns_the_wheel_ratios() {
   TEST_ASSERT_FLOAT_WITHIN(1e-9, 0.0, sim.zero);
 }
 
-void test_uncalibrated_wheels_are_not_used() {
+void test_unlearned_wheels_only_stand_in_for_a_lost_sensor() {
   Sim sim;
   sim.rampTo(20, 40);
   sim.run(3);  // < ODO_CALIBRATED_DEG of travel
   TEST_ASSERT_EQUAL(0, sim.odo.activeWheels());
   sim.sensorOk = false;
-  sim.run(0.1);
-  TEST_ASSERT_TRUE(sim.odo.source() == Odometry::Source::None);
-  TEST_ASSERT_FALSE(sim.odo.ok());
+  sim.step();  // straight on, no step without a position
+  TEST_ASSERT_TRUE(sim.odo.source() == Odometry::Source::Wheels);
+  sim.run(3);
+  TEST_ASSERT_EQUAL(4, sim.odo.activeWheels());
+  for (size_t i = 0; i < 4; i++) {
+    TEST_ASSERT_TRUE(sim.odo.wheel(i).nominal);
+    TEST_ASSERT_FALSE(sim.odo.wheel(i).calibrated);  // so never saved
+  }
+  TEST_ASSERT_FLOAT_WITHIN(1.5, 0.0, sim.error());
+  TEST_ASSERT_EQUAL(0, sim.wheelSlips());
+}
+
+void test_learned_wheels_are_preferred_to_nominal_ones() {
+  Sim sim;
+  const float r[4] = {(float)TRUE_RATIO[0], NAN, (float)TRUE_RATIO[2], NAN};
+  sim.odo.setRatios(r);
+  sim.rampTo(20, 40);
+  sim.run(1);
+  sim.sensorOk = false;
+  sim.run(1);
+  TEST_ASSERT_TRUE(sim.odo.source() == Odometry::Source::Wheels);
+  TEST_ASSERT_EQUAL(2, sim.odo.activeWheels());
+  TEST_ASSERT_FALSE(sim.odo.wheel(1).nominal);
+  TEST_ASSERT_FALSE(sim.odo.wheel(3).nominal);
+}
+
+void test_runs_without_a_sensor_from_power_on() {
+  Sim sim;
+  sim.tyres = 1.01;
+  sim.sensorOk = false;
+  TEST_ASSERT_TRUE(sim.odo.setRelativePosition(100.0));
+  sim.step();
+  TEST_ASSERT_TRUE(sim.odo.source() == Odometry::Source::Wheels);
+  TEST_ASSERT_TRUE(sim.odo.wheelsReason() == Odometry::WheelsReason::NoSensor);
+  TEST_ASSERT_FALSE(sim.odo.absolute());
+  TEST_ASSERT_FLOAT_WITHIN(1.0, 100.0, sim.odo.position());
+  const double start = sim.angle;
+  sim.rampTo(30, 60);
+  sim.run(12);  // a turn
+  // As exact as the nominal ratio: the tyres are 1 % bigger, the wheels differ by 2 %.
+  const double travel = sim.angle - start;
+  TEST_ASSERT_FLOAT_WITHIN(0.015 * travel, travel, sim.odo.position() - 100.0);
+  TEST_ASSERT_FLOAT_WITHIN(1.5, 30.0, sim.odo.velocity());
+  TEST_ASSERT_EQUAL(0, sim.wheelSlips());
+  // The zero can be set anywhere while relative.
+  TEST_ASSERT_TRUE(sim.odo.setRelativePosition(0.0));
+  TEST_ASSERT_FLOAT_WITHIN(1e-9, 0.0, sim.odo.position());
+  sim.run(1);
+  TEST_ASSERT_FLOAT_WITHIN(2.0, 30.0, sim.odo.position());
+  TEST_ASSERT_FLOAT_WITHIN(1e-9, 0.0, sim.odo.takeFrameShift());
+  TEST_ASSERT_FLOAT_WITHIN(1e-9, 0.0, sim.zero);
+}
+
+void test_a_sensor_found_later_makes_positions_absolute() {
+  Sim sim;
+  sim.sensorOk = false;
+  sim.odo.setRelativePosition(0.0);
+  sim.rampTo(20, 40);
+  sim.run(3);
+  const double relative = sim.odo.position();
+  sim.sensorOk = true;
+  sim.step();
+  TEST_ASSERT_TRUE(sim.odo.source() == Odometry::Source::Sensor);
+  TEST_ASSERT_TRUE(sim.odo.absolute());
+  TEST_ASSERT_FALSE(sim.odo.headingUncertain());
+  TEST_ASSERT_FALSE(sim.odo.setRelativePosition(0.0));
+  // The jump is reported, the zero offset (the sensor's) is left alone.
+  const double shift = sim.odo.takeFrameShift();
+  TEST_ASSERT_FLOAT_WITHIN(0.5, sim.odo.position() - relative, shift);
+  TEST_ASSERT_FLOAT_WITHIN(1e-9, 0.0, sim.zero);
+  TEST_ASSERT_FLOAT_WITHIN(0.5, 0.0, sim.error());
+  sim.run(1);
+  TEST_ASSERT_FLOAT_WITHIN(1e-9, 0.0, sim.odo.takeFrameShift());  // once
+}
+
+void test_sensor_back_after_nominal_wheels_keeps_its_angle() {
+  // Tyres 3 % off the nominal size, a long outage: the wheels end up well off. The sensor (its
+  // belt intact) still knows the angle within a turn; only the turn it lost is taken over.
+  Sim sim;
+  sim.tyres = 1.03;
+  sim.rampTo(30, 60);
+  sim.run(2);
+  sim.sensorOk = false;
+  sim.run(20);  // ~1.7 turns
+  TEST_ASSERT_TRUE(fabs(sim.error()) > 5.0);
+  sim.sensorTurns = -1;
+  sim.sensorOk = true;
+  sim.step();
+  TEST_ASSERT_TRUE(sim.odo.source() == Odometry::Source::Sensor);
+  TEST_ASSERT_FLOAT_WITHIN(1e-6, -360.0, sim.zero);
+  TEST_ASSERT_FLOAT_WITHIN(0.5, 0.0, sim.error());
+  TEST_ASSERT_FALSE(sim.odo.headingUncertain());
 }
 
 void test_no_false_alarms_in_normal_running() {
@@ -556,7 +647,11 @@ int main() {
   UNITY_BEGIN();
   RUN_TEST(test_nominal_ratio_from_geometry);
   RUN_TEST(test_learns_the_wheel_ratios);
-  RUN_TEST(test_uncalibrated_wheels_are_not_used);
+  RUN_TEST(test_unlearned_wheels_only_stand_in_for_a_lost_sensor);
+  RUN_TEST(test_learned_wheels_are_preferred_to_nominal_ones);
+  RUN_TEST(test_runs_without_a_sensor_from_power_on);
+  RUN_TEST(test_a_sensor_found_later_makes_positions_absolute);
+  RUN_TEST(test_sensor_back_after_nominal_wheels_keeps_its_angle);
   RUN_TEST(test_no_false_alarms_in_normal_running);
   RUN_TEST(test_no_false_alarms_with_noise_and_drift);
   RUN_TEST(test_belt_slip_is_corrected);
