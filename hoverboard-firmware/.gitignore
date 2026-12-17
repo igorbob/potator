@@ -8,3 +8,8 @@ MDK-ARM/Objects/
 MDK-ARM/RTE/
 MDK-ARM/*.uvguix.*
 build/
+
+# Upstream reference material not used by the build (already-tracked copies are kept)
+docs/
+Drivers/CMSIS/Lib/
+Drivers/CMSIS/DSP_Lib/
