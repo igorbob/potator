@@ -353,6 +353,11 @@
   // Beep while no valid serial command arrives (upstream: 3 beeps, repeating). The board LED
   // blinks instead, so a missing controller is still visible on the board.
   #define SERIAL_TIMEOUT_BEEP     0
+  // The power button is bridged (the board starts when the PSU comes on), so it always reads
+  // as pressed. Ignore it: upstream waits at start-up for it to be released (the board would
+  // hang there, sending nothing) and treats a held button as a power-off / calibration press.
+  // Without it the board can only be switched off by cutting its supply.
+  #define POWER_BUTTON_BRIDGED
 #endif
 // ######################## END OF VARIANT_USART SETTINGS #########################
 

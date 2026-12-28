@@ -272,7 +272,9 @@ int main(void) {
   #endif
 
   // Loop until button is released
+  #ifndef POWER_BUTTON_BRIDGED
   while(HAL_GPIO_ReadPin(BUTTON_PORT, BUTTON_PIN)) { HAL_Delay(10); }
+  #endif
 
   #ifdef MULTI_MODE_DRIVE
     // Wait until triggers are released. Exit if timeout elapses (to unblock if the inputs are not calibrated)
@@ -601,7 +603,9 @@ int main(void) {
     #endif
 
     // ####### POWEROFF BY POWER-BUTTON #######
+    #ifndef POWER_BUTTON_BRIDGED
     poweroffPressCheck();
+    #endif
 
     // ####### BEEP AND EMERGENCY POWEROFF #######
     if (TEMP_POWEROFF_ENABLE && board_temp_deg_c >= TEMP_POWEROFF && speedAvgAbs < 20){  // poweroff before mainboard burns OR low bat 3
