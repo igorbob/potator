@@ -35,6 +35,8 @@ class Hoverboard {
   uint32_t baud() const { return baud_; }
   uint32_t goodFrames() const { return goodFrames_; }
   uint32_t badFrames() const { return parser_.badFrames(); }
+  // Times the UART receive buffer had to be cleared because it could not be read.
+  uint32_t rxResets() const { return rxResets_; }
   const char* name() const { return name_; }
 
   // Hall counts are available: connected, and the board sends extended frames.
@@ -58,6 +60,7 @@ class Hoverboard {
   uint32_t lastFeedbackUs_ = 0;
   bool everReceived_ = false;
   uint32_t goodFrames_ = 0;
+  uint32_t rxResets_ = 0;
 
   bool countsValid_ = false;
   uint16_t lastHall_[2] = {0, 0};

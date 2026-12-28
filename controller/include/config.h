@@ -154,19 +154,20 @@ constexpr uint32_t ODO_SAVE_INTERVAL_MS = 10UL * 60UL * 1000UL;
 constexpr float    ODO_SAVE_CHANGE      = 0.005f;  // relative change worth saving
 
 // ---------------------------------------------------------------- motion
-// Below this speed the static-friction feedforward (tuning ks) is scaled down linearly,
-// so it does not chatter around standstill.
-constexpr float KS_BLEND_DPS = 1.0f;
-
 // A stop is finished (motors released) once the platform is slower than this for STOP_SETTLE_MS.
 constexpr float    STOPPED_DPS    = 0.5f;
 constexpr uint32_t STOP_SETTLE_MS = 500;
 
 // Runaway check: torque is applied one way but the platform speeds up the other way by more
-// than RUNAWAY_SPEEDUP_DPS (counted from RUNAWAY_MIN_DPS). That only happens when the sensor
-// counts the wrong way round, or someone pushes the platform. Cuts the motors.
-constexpr float RUNAWAY_MIN_DPS     = 3.0f;
-constexpr float RUNAWAY_SPEEDUP_DPS = 5.0f;
+// than RUNAWAY_SPEEDUP_DPS (counted from RUNAWAY_MIN_DPS), with the torque opposing the motion
+// for at least RUNAWAY_HOLD_MS, or by more than RUNAWAY_FAST_SPEEDUP_DPS at all. That only happens when the sensor counts the wrong way round,
+// or someone pushes the platform. Cuts the motors. The hold time keeps a speed loop that
+// oscillates (seen on the wheels without the angle sensor, ~2 Hz: the torque reverses for up
+// to half a period while the measured speed, lagging, still rises) from tripping it.
+constexpr float    RUNAWAY_MIN_DPS     = 3.0f;
+constexpr float    RUNAWAY_SPEEDUP_DPS = 5.0f;
+constexpr uint32_t RUNAWAY_HOLD_MS     = 500;
+constexpr float    RUNAWAY_FAST_SPEEDUP_DPS = 15.0f;
 
 // Angle mode: "at target" once within tuning pos_tolerance and slower than this.
 constexpr float AT_TARGET_DPS = 1.0f;

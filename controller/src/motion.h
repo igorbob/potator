@@ -126,8 +126,9 @@ class Motion {
   uint32_t phaseStartMs_ = 0;
   uint16_t completedCycles_ = 0;
 
-  // Runaway check: lowest speed since the platform started moving against the torque.
+  // Runaway check: since when the platform moves against the torque, and its lowest speed since.
   bool opposing_ = false;
+  uint32_t opposingSinceMs_ = 0;
   float opposingMinSpeed_ = 0.0f;
 
   // Latest inputs, for commands that need the current position.

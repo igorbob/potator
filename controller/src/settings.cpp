@@ -16,6 +16,8 @@ Tuning Tuning::defaults() {
   t.kd = 0.1f;
   t.ks = 0.0f;
   t.kv = 0.0f;
+  t.ka = 0.0f;
+  t.ksBlend = 1.0f;
   t.torqueMax = 50.0f;
   t.velBandwidthHz = 10.0f;
   t.maxSpeed = 45.0f;
@@ -35,6 +37,8 @@ Tuning Tuning::sanitized() const {
   t.kd = clampOr(t.kd, 0, 10, d.kd);
   t.ks = clampOr(t.ks, 0, config::TORQUE_LIMIT, d.ks);
   t.kv = clampOr(t.kv, 0, 50, d.kv);
+  t.ka = clampOr(t.ka, 0, 10, d.ka);
+  t.ksBlend = clampOr(t.ksBlend, 0.1f, 20, d.ksBlend);
   t.torqueMax = clampOr(t.torqueMax, 0, config::TORQUE_LIMIT, d.torqueMax);
   t.velBandwidthHz = clampOr(t.velBandwidthHz, 0.5f, config::SENSOR_MAX_BANDWIDTH_HZ, d.velBandwidthHz);
   t.maxSpeed = clampOr(t.maxSpeed, 0.1f, config::SPEED_LIMIT_DPS, d.maxSpeed);
@@ -48,7 +52,8 @@ Tuning Tuning::sanitized() const {
 }
 
 bool Tuning::operator==(const Tuning& o) const {
-  return kp == o.kp && ki == o.ki && kd == o.kd && ks == o.ks && kv == o.kv &&
+  return kp == o.kp && ki == o.ki && kd == o.kd && ks == o.ks && kv == o.kv && ka == o.ka &&
+         ksBlend == o.ksBlend &&
          torqueMax == o.torqueMax && velBandwidthHz == o.velBandwidthHz &&
          maxSpeed == o.maxSpeed && accel == o.accel && brakeDecel == o.brakeDecel &&
          posKp == o.posKp && posTolerance == o.posTolerance && tripSpeed == o.tripSpeed;

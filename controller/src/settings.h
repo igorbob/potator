@@ -7,7 +7,7 @@
 
 // Gains and limits of the closed loop.
 //
-//   speed loop:   torque = ks*sign(vref) + kv*vref + kp*e + ki*integral(e) - kd*dv/dt
+//   speed loop:   torque = ks*blend(vref) + kv*vref + ka*aref + kp*e + ki*integral(e) - kd*dv/dt
 //                 with e = vref - v, clamped to +-torque_max
 //   angle loop:   vref = sign(err) * min(pos_kp*|err|, sqrt(2*accel*|err|), max_speed)
 //                 so a move accelerates at accel, cruises at max_speed and brakes at accel.
@@ -17,6 +17,8 @@ struct Tuning {
   float kd;              // torque per deg/s^2 (damping on measured acceleration)
   float ks;              // static friction feedforward, torque units
   float kv;              // speed feedforward, torque per deg/s
+  float ka;              // acceleration feedforward, torque per deg/s^2 of planned acceleration
+  float ksBlend;         // deg/s: the ks feedforward fades in from standstill up to this speed
   float torqueMax;       // output clamp, torque units
   float velBandwidthHz;  // speed estimator bandwidth: higher = faster but noisier
   float maxSpeed;        // deg/s, cap for speed mode, angle moves and the program

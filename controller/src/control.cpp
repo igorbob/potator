@@ -10,14 +10,21 @@
 using util::clampf;
 
 void SpeedLoop::reset() {
-  i_ = p_ = d_ = ff_ = 0.0f;
+  i_ = p_ = d_ = ff_ = ksFrac_ = 0.0f;
+  ksSign_ = 0;
   haveLastV_ = false;
 }
 
-int16_t SpeedLoop::update(float vRef, float v, float dt, const Tuning& t) {
+int16_t SpeedLoop::update(float vRef, float v, float dt, const Tuning& t, float aRef) {
   const float e = vRef - v;
 
-  ff_ = t.ks * clampf(vRef / config::KS_BLEND_DPS, -1.0f, 1.0f) + t.kv * vRef;
+  const int sign = vRef > 0 ? 1 : (vRef < 0 ? -1 : 0);
+  if (sign != ksSign_) {  // standstill or a new direction: fade in again
+    ksSign_ = sign;
+    ksFrac_ = 0.0f;
+  }
+  ksFrac_ = std::max(ksFrac_, std::min(1.0f, fabsf(vRef) / t.ksBlend));
+  ff_ = t.ks * ksFrac_ * sign + t.kv * vRef + t.ka * aRef;
   p_ = t.kp * e;
 
   const float dv = (haveLastV_ && dt > 0) ? (v - lastV_) / dt : 0.0f;

@@ -176,7 +176,9 @@ int16_t Motion::runSpeed(const Input& in, float target, float accel, float decel
     return 0;
   }
 
+  const float before = speedRef_;
   speedRef_ = slew(speedRef_, target, accel, decel, in.dt);
+  const float aRef = in.dt > 0 ? (speedRef_ - before) / in.dt : 0.0f;
 
   // Once the setpoint is 0 and the platform has settled, let go instead of fighting noise.
   if (target == 0.0f && speedRef_ == 0.0f) {
@@ -194,7 +196,7 @@ int16_t Motion::runSpeed(const Input& in, float target, float accel, float decel
     }
   }
 
-  return speedLoop_.update(speedRef_, in.velocity, in.dt, tuning_);
+  return speedLoop_.update(speedRef_, in.velocity, in.dt, tuning_, aRef);
 }
 
 int16_t Motion::runAngle(const Input& in) {
@@ -228,9 +230,11 @@ int16_t Motion::runAngle(const Input& in) {
 
   speedTarget_ = dist <= tuning_.posTolerance ? 0.0f : angleProfileSpeed(err, tuning_);
   // The profile already brakes at accel; allow at least that when slowing down.
+  const float before = speedRef_;
   speedRef_ = slew(speedRef_, speedTarget_, tuning_.accel,
                    std::max(tuning_.accel, tuning_.brakeDecel), in.dt);
-  return speedLoop_.update(speedRef_, in.velocity, in.dt, tuning_);
+  const float aRef = in.dt > 0 ? (speedRef_ - before) / in.dt : 0.0f;
+  return speedLoop_.update(speedRef_, in.velocity, in.dt, tuning_, aRef);
 }
 
 void Motion::checkRunaway(const Input& in) {
@@ -247,12 +251,17 @@ void Motion::checkRunaway(const Input& in) {
 
   // Speeding up against the torque we apply: the sensor counts the wrong way round, or
   // someone pushes. Braking (slowing down against the torque) is fine, so the speed is
-  // compared with the lowest it has been since it started opposing.
+  // compared with the lowest it has been since it started opposing. The torque must also
+  // have opposed the motion for a while: when the speed loop overshoots, the torque reverses
+  // briefly while the (lagging) measured speed still rises, which is no runaway.
   if (torque_ != 0 && in.velocity * torque_ < 0 && speed > config::RUNAWAY_MIN_DPS) {
     if (!opposing_) {
       opposing_ = true;
+      opposingSinceMs_ = in.nowMs;
       opposingMinSpeed_ = speed;
-    } else if (speed > opposingMinSpeed_ + config::RUNAWAY_SPEEDUP_DPS) {
+    } else if (speed > opposingMinSpeed_ + config::RUNAWAY_FAST_SPEEDUP_DPS ||
+               (speed > opposingMinSpeed_ + config::RUNAWAY_SPEEDUP_DPS &&
+                in.nowMs - opposingSinceMs_ >= config::RUNAWAY_HOLD_MS)) {
       trip(Fault::Direction);
     } else {
       opposingMinSpeed_ = std::min(opposingMinSpeed_, speed);

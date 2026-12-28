@@ -62,7 +62,7 @@ AS5600 ──► angle, unwrapped over turns ──┐
  angle mode: target angle ─► accel/cruise/brake profile ─┐
  speed mode: target speed ─► ramp at accel ──────────────┴─► speed setpoint
                                                      │
-             torque = ks + kv·vref + kp·e + ki·∫e − kd·dv/dt   (e = setpoint − measured)
+     torque = ks + kv·vref + ka·aref + kp·e + ki·∫e − kd·dv/dt   (e = setpoint − measured)
                                                      │
                                  both hoverboards (torque mode, 200 Hz)
 ```
@@ -83,14 +83,18 @@ Safety: speed and torque mode stop if the web page loses contact for 5 s. In eve
 are cut, with a message in the UI, when any of these happen:
 - no position: the sensor gives no reading for 100 ms and the wheels can't take over
 - the speed goes above *trip speed*
-- the platform speeds up against the applied torque (sensor direction wrong, or someone pushing)
+- the platform speeds up against the applied torque (sensor direction wrong, or someone pushing):
+  by 5 deg/s with the torque opposing it for 0.5 s, or by 15 deg/s at all. A speed loop that
+  overshoots briefly, which happens on the lagging wheel-based speed, does not count
 - the wheels turn but the platform doesn't (blocked, or the magnet belt slips completely)
 
 Also:
 - With no hoverboard connected, every mode pauses (zero torque, shown as *PAUSED* in the UI). When a
   board comes back, the platform ramps up again from its actual speed instead of jumping.
 - Each hoverboard cuts its own motors when it hears no command for 0.3 s, and the controller
-  reboots if its main loop hangs for 5 s. The Status card shows why it last restarted.
+  reboots if its main loop hangs for 5 s. The Status card shows why it last restarted; after a
+  watchdog reset also where the loop was and when. `http://<device>/crash` shows the backtrace of
+  the last crash if the ESP-IDF stored a core dump (`/coredump` downloads it whole).
 - Values that are not finite numbers (NaN, infinity) are refused, both from the web UI and from
   flash. While an OTA update runs, only stop and release are accepted.
 - If sensor reads keep failing, the I2C bus is restarted (at most once a second).
@@ -160,13 +164,17 @@ fault. A single wheel the wrong way shows up as that wheel slipping all the time
    (Without this, closed-loop modes stop themselves with a direction fault.)
 3. **Friction**: still in Torque, find the smallest torque that gets the platform moving: start
    *ks* a bit below that. Note the torque needed to hold a steady speed: *kv* ≈ that torque ÷ speed.
-   *torque max* must be comfortably above both.
+   *torque max* must be comfortably above both. *ks fade-in* builds ks up over the first few deg/s
+   of a move, so the start is soft instead of a kick; to the end of the move it stays on in full.
+   *ka* adds torque for the planned acceleration (+ speeding up, − braking).
 4. **Wheels**: the wheels learn while the platform turns, in any mode. After half a turn the
    Position box shows all four with a ratio (about ±1.16) and deviations of about a degree or less.
 5. **Speed loop**: in the **Speed** tab, step between speeds and watch the Live chart. Raise *kp*
    until it follows the setpoint briskly without ringing. Then raise *ki* until the steady error
    disappears. Use *kd* only if needed. If the measured speed is noisy, lower *bandwidth*. If it
    lags, raise it. **pause** and **CSV** freeze or export the last 20 s.
+   Tuned without the angle sensor (speed from the wheels, lagging more): kp 1.5, ki 1, kd 0, ks 18,
+   ks fade-in 4, accel 15, tolerance 0.75 gave smooth moves; the defaults oscillate there.
 6. **Angle**: in the **Angle** tab, use the ±1°/±10°/±90° buttons. *accel* and *max speed* shape the
    move. *angle kp* sets how firmly it homes in at the end. If it hunts around the target, lower
    *angle kp* or raise *tolerance*.

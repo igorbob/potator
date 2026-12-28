@@ -15,6 +15,9 @@ void Hoverboard::begin(uint32_t now) {
   baudIndex_ = 0;
   baud_ = config::HOVER_BAUDS[0];
   baudSetMs_ = now;
+  // Room for ~180 ms of feedback at 115200 baud, so a flash write (settings, wheel ratios),
+  // which holds up the CPU, does not overflow it. Must be set before begin().
+  port_.setRxBufferSize(2048);
   port_.begin(baud_, SERIAL_8N1, rxPin_, txPin_);
 }
 
@@ -24,7 +27,7 @@ void Hoverboard::setBaudIndex(size_t index, uint32_t now) {
   baudSetMs_ = now;
   port_.updateBaudRate(baud_);
   // Bytes received at the old rate are garbage.
-  while (port_.available() > 0) port_.read();
+  port_.flush(false);
   parser_.reset();
 }
 
@@ -51,8 +54,20 @@ void Hoverboard::poll(uint32_t now) {
   // After a link loss the counters may have restarted (board reset): start over.
   if (!connected(now)) countsValid_ = false;
 
-  while (port_.available() > 0) {
-    if (!parser_.push(static_cast<uint8_t>(port_.read()))) continue;
+  // Read only what is there now, so this can never spin: the UART driver has been seen to
+  // report bytes available that read() then can't return (after a receive buffer overflow),
+  // which hung the controller until the watchdog reset it.
+  int pending = port_.available();
+  while (pending-- > 0) {
+    const int c = port_.read();
+    if (c < 0) {
+      // The driver's count is out of step with its buffer: clear it and start over.
+      rxResets_++;
+      port_.flush(false);
+      parser_.reset();
+      break;
+    }
+    if (!parser_.push(static_cast<uint8_t>(c))) continue;
 
     goodFrames_++;
     if (!connected(now)) {

@@ -4,6 +4,8 @@
 #include <AsyncTCP.h>
 #include <ESPAsyncWebServer.h>
 #include <ElegantOTA.h>
+#include <esp_core_dump.h>
+#include <esp_partition.h>
 #include <LittleFS.h>
 
 #include <algorithm>
@@ -61,7 +63,7 @@ uint32_t toUnsigned(JsonVariantConst v, uint32_t lo, uint32_t hi) {
 }
 
 void handleTuning(const JsonDocument& doc) {
-  if (!hasNumbers(doc, {"kp", "ki", "kd", "ks", "kv", "torque_max", "vel_bw", "max_speed",
+  if (!hasNumbers(doc, {"kp", "ki", "kd", "ks", "kv", "ka", "ks_blend", "torque_max", "vel_bw", "max_speed",
                         "accel", "brake_decel", "pos_kp", "pos_tol", "trip_speed"})) {
     return;
   }
@@ -73,6 +75,8 @@ void handleTuning(const JsonDocument& doc) {
   t.kd = doc["kd"];
   t.ks = doc["ks"];
   t.kv = doc["kv"];
+  t.ka = doc["ka"];
+  t.ksBlend = doc["ks_blend"];
   t.torqueMax = doc["torque_max"];
   t.velBandwidthHz = doc["vel_bw"];
   t.maxSpeed = doc["max_speed"];
@@ -200,6 +204,53 @@ void begin() {
     req->send(404, "text/plain", "Not found");
   });
 
+  // Last crash (watchdog or panic), from the core dump the ESP-IDF keeps in flash: summary as
+  // text, and the raw dump for esp-coredump. There is no USB while the platform spins.
+  server.on("/crash", HTTP_GET, [](AsyncWebServerRequest* req) {
+    if (esp_core_dump_image_check() != ESP_OK) {
+      req->send(200, "text/plain", "no core dump stored\n");
+      return;
+    }
+    static esp_core_dump_summary_t sum;  // ~200 bytes; not on the async task's stack
+    if (esp_core_dump_get_summary(&sum) != ESP_OK) {
+      req->send(500, "text/plain", "core dump stored, but its summary could not be read\n");
+      return;
+    }
+    String out;
+    out.reserve(512);
+    out += "task: ";
+    out += sum.exc_task;
+    out += "\npc: 0x" + String(sum.exc_pc, HEX);
+    out += "\ncause: " + String(sum.ex_info.exc_cause);
+    out += "\nbacktrace:";
+    for (uint32_t i = 0; i < sum.exc_bt_info.depth && i < 16; i++) {
+      out += " 0x" + String(sum.exc_bt_info.bt[i], HEX);
+    }
+    if (sum.exc_bt_info.corrupted) out += " (corrupted)";
+    out += "\nelf sha256: ";
+    out += reinterpret_cast<const char*>(sum.app_elf_sha256);
+    out += "\n";
+    req->send(200, "text/plain", out);
+  });
+  server.on("/coredump", HTTP_GET, [](AsyncWebServerRequest* req) {
+    size_t addr = 0, size = 0;
+    const esp_partition_t* part =
+        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_COREDUMP, nullptr);
+    if (part == nullptr || esp_core_dump_image_get(&addr, &size) != ESP_OK) {
+      req->send(404, "text/plain", "no core dump stored\n");
+      return;
+    }
+    const size_t offset = addr - part->address;
+    AsyncWebServerResponse* res = req->beginResponse(
+        "application/octet-stream", size,
+        [part, offset, size](uint8_t* buf, size_t maxLen, size_t index) -> size_t {
+          const size_t n = std::min(maxLen, size - index);
+          if (n == 0 || esp_partition_read(part, offset + index, buf, n) != ESP_OK) return 0;
+          return n;
+        });
+    req->send(res);
+  });
+
   if (strlen(OTA_USER) > 0) ElegantOTA.setAuth(OTA_USER, OTA_PASSWORD);
   ElegantOTA.onStart([]() {
     // Never update while the platform is moving, and don't let it start during the update.
@@ -218,7 +269,14 @@ void begin() {
 
 void loop() {
   ElegantOTA.loop();
-  ws.cleanupClients();
+  // Drop clients that went away, now and then: it takes the websocket's client lock, which
+  // the network task needs too, so not on every pass of the loop.
+  static uint32_t lastCleanupMs = 0;
+  const uint32_t now = millis();
+  if (now - lastCleanupMs >= 1000) {
+    lastCleanupMs = now;
+    ws.cleanupClients();
+  }
 }
 
 bool hasClients() { return ws.count() > 0; }
@@ -287,6 +345,7 @@ void sendStatus(const View& v, uint32_t now) {
     o["voltage"] = rounded(fb.batVoltage / 100.0, 2);
     o["temp"] = rounded(fb.boardTemp / 10.0, 1);
     o["bad_frames"] = hb.badFrames();
+    o["rx_resets"] = hb.rxResets();
     o["extended"] = fb.extended;
     if (fb.extended) {
       o["current_l"] = rounded(fb.currL / 100.0, 2);
@@ -349,6 +408,8 @@ void sendSettings(const Settings& s) {
   tu["kd"] = rounded(t.kd, 4);
   tu["ks"] = rounded(t.ks, 2);
   tu["kv"] = rounded(t.kv, 4);
+  tu["ka"] = rounded(t.ka, 4);
+  tu["ks_blend"] = rounded(t.ksBlend, 2);
   tu["torque_max"] = rounded(t.torqueMax, 1);
   tu["vel_bw"] = rounded(t.velBandwidthHz, 2);
   tu["max_speed"] = rounded(t.maxSpeed, 2);

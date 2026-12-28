@@ -256,11 +256,25 @@ void test_blocked_platform_trips() {
   TEST_ASSERT_EQUAL(Motion::Fault::None, r.m.fault());
 }
 
+void test_acceleration_feedforward_follows_the_ramp() {
+  Tuning t = Tuning::defaults();
+  t.kp = t.ki = t.kd = t.ks = t.kv = 0.0f;
+  t.ka = 1.0f;
+  Rig r;
+  r.m.setTuning(t);
+  r.m.setSpeed(20.0f, r.in.nowMs);
+  // Ramping up at accel: the torque is ka * accel.
+  TEST_ASSERT_INT16_WITHIN(1, (int16_t)lroundf(t.accel), r.step(20));
+  // Once at speed the setpoint is flat: no acceleration torque.
+  r.runMs(3000);
+  TEST_ASSERT_EQUAL_INT16(0, r.step());
+}
+
 void test_speeding_up_against_the_torque_trips() {
   Rig r;
   r.m.setSpeed(20.0f, r.in.nowMs);
   r.step(100);  // positive torque now
-  for (float v = -4.0f; v > -20.0f && r.m.fault() == Motion::Fault::None; v -= 0.5f) {
+  for (float v = -4.0f; v > -80.0f && r.m.fault() == Motion::Fault::None; v -= 0.5f) {
     r.in.velocity = v;
     r.step();
   }
@@ -290,11 +304,30 @@ void test_speeding_up_again_after_slowing_down_trips() {
     r.in.velocity = v;
     r.step();
   }
-  for (; v < 16.0f && r.m.fault() == Motion::Fault::None; v += 0.5f) {
+  for (; v < 40.0f && r.m.fault() == Motion::Fault::None; v += 0.1f) {
     r.in.velocity = v;
     r.step();
   }
   TEST_ASSERT_EQUAL(Motion::Fault::Direction, r.m.fault());
+  TEST_ASSERT_TRUE(v < 20.0f);  // tripped once the hold time was over, not much later
+}
+
+void test_overshoot_of_the_speed_loop_does_not_trip() {
+  // Recorded on the wheels (no angle sensor): the measured speed swings +-7 deg/s around the
+  // setpoint at ~2 Hz, and the torque reverses on every swing while the lagging measured speed
+  // still rises. No runaway.
+  Rig r;
+  r.m.setSpeed(25.0f, r.in.nowMs);
+  for (int i = 0; i < 600; i++) {  // ramp up, the platform following the setpoint (a bit behind)
+    r.in.velocity = 0.9f * r.m.speedRef();
+    r.step();
+  }
+  for (int i = 0; i < 1000; i++) {  // 5 s
+    if (i % 200 == 0) r.m.feedWatchdog(r.in.nowMs);  // the web page is open
+    r.in.velocity = 25.0f + 7.0f * sinf(2.0f * 3.14159265f * 2.0f * i * DT);
+    r.step();
+  }
+  TEST_ASSERT_EQUAL(Motion::Fault::None, r.m.fault());
 }
 
 void test_next_command_clears_a_fault() {
@@ -494,7 +527,8 @@ void test_sim_wrong_sensor_direction_trips() {
   p.m.setSpeed(20.0f, p.now);
   p.runMsWithClient(5000);
   TEST_ASSERT_EQUAL(Motion::Fault::Direction, p.m.fault());
-  TEST_ASSERT_TRUE(p.maxVel < 20.0);
+  // Trips at RUNAWAY_MIN_DPS + RUNAWAY_FAST_SPEEDUP_DPS, then coasts a little further.
+  TEST_ASSERT_TRUE(p.maxVel < 25.0);
 }
 
 void test_sim_speed_holds_on_the_wheels_when_the_sensor_fails() {
@@ -600,9 +634,11 @@ int main() {
   RUN_TEST(test_torque_mode_needs_no_sensor);
   RUN_TEST(test_overspeed_trips);
   RUN_TEST(test_blocked_platform_trips);
+  RUN_TEST(test_acceleration_feedforward_follows_the_ramp);
   RUN_TEST(test_speeding_up_against_the_torque_trips);
   RUN_TEST(test_braking_against_the_torque_does_not_trip);
   RUN_TEST(test_speeding_up_again_after_slowing_down_trips);
+  RUN_TEST(test_overshoot_of_the_speed_loop_does_not_trip);
   RUN_TEST(test_next_command_clears_a_fault);
   RUN_TEST(test_stop_without_sensor_releases_at_once);
   RUN_TEST(test_stop_brakes_then_releases);

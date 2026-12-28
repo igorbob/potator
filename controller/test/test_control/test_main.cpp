@@ -79,14 +79,43 @@ void test_speed_loop_feedforward() {
   t.ks = 10.0f;
   t.kv = 0.5f;
   SpeedLoop loop;
-  // Above KS_BLEND_DPS: full ks plus kv * vref.
+  t.ksBlend = 4.0f;
+  // Above ks_blend: full ks plus kv * vref.
   TEST_ASSERT_EQUAL_INT16(15, loop.update(10.0f, 10.0f, 0.005f, t));
-  // Below it ks is scaled down, so there is no chatter around zero.
+  // Below it ks is scaled down, so the platform is not kicked loose from standstill.
   loop.reset();
-  const float half = config::KS_BLEND_DPS / 2;
+  const float half = t.ksBlend / 2;
   TEST_ASSERT_EQUAL_INT16((int16_t)lroundf(5.0f + 0.5f * half), loop.update(half, half, 0.005f, t));
   loop.reset();
   TEST_ASSERT_EQUAL_INT16(0, loop.update(0.0f, 0.0f, 0.005f, t));
+}
+
+void test_ks_fades_in_at_the_start_only() {
+  Tuning t = Tuning::defaults();
+  t.kp = t.ki = t.kd = t.kv = t.ka = 0.0f;
+  t.ks = 20.0f;
+  t.ksBlend = 4.0f;
+  SpeedLoop loop;
+  TEST_ASSERT_EQUAL_INT16(5, loop.update(1.0f, 0.0f, 0.005f, t));    // starting: a quarter
+  TEST_ASSERT_EQUAL_INT16(20, loop.update(5.0f, 0.0f, 0.005f, t));   // past ks_blend: full
+  // Slowing down towards the target: full ks stays on, down to standstill.
+  TEST_ASSERT_EQUAL_INT16(20, loop.update(0.5f, 0.0f, 0.005f, t));
+  TEST_ASSERT_EQUAL_INT16(0, loop.update(0.0f, 0.0f, 0.005f, t));
+  // From standstill again, and when reversing: fades in again.
+  TEST_ASSERT_EQUAL_INT16(5, loop.update(1.0f, 0.0f, 0.005f, t));
+  TEST_ASSERT_EQUAL_INT16(20, loop.update(8.0f, 0.0f, 0.005f, t));
+  TEST_ASSERT_EQUAL_INT16(-5, loop.update(-1.0f, 0.0f, 0.005f, t));
+}
+
+void test_speed_loop_acceleration_feedforward() {
+  Tuning t = Tuning::defaults();
+  t.kp = t.ki = t.kd = t.ks = t.kv = 0.0f;
+  t.ka = 0.2f;
+  SpeedLoop loop;
+  // Speeding up at 20 deg/s^2: +4; braking at 20 deg/s^2: -4.
+  TEST_ASSERT_EQUAL_INT16(4, loop.update(10.0f, 10.0f, 0.005f, t, 20.0f));
+  TEST_ASSERT_EQUAL_INT16(-4, loop.update(10.0f, 10.0f, 0.005f, t, -20.0f));
+  TEST_ASSERT_EQUAL_FLOAT(-4.0f, loop.ffTerm());
 }
 
 void test_speed_loop_damping_opposes_acceleration() {
@@ -166,6 +195,8 @@ int main() {
   RUN_TEST(test_speed_loop_output_is_clamped);
   RUN_TEST(test_speed_loop_integral_does_not_wind_up);
   RUN_TEST(test_speed_loop_feedforward);
+  RUN_TEST(test_ks_fades_in_at_the_start_only);
+  RUN_TEST(test_speed_loop_acceleration_feedforward);
   RUN_TEST(test_speed_loop_damping_opposes_acceleration);
   RUN_TEST(test_defaults_are_valid);
   RUN_TEST(test_tuning_is_clamped);

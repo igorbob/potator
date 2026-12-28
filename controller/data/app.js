@@ -393,7 +393,7 @@ function renderBoard(b) {
     <div class="board ${cls}">
       <div class="name">${b.name} · ${b.connected ? 'connected' : 'no link'} · ${b.baud} baud</div>
       <div>${b.voltage.toFixed(1)} V · ${b.temp.toFixed(1)} °C</div>
-      <div>wheels L ${b.speed_l} / R ${b.speed_r} rpm · bad frames ${b.bad_frames}</div>
+      <div>wheels L ${b.speed_l} / R ${b.speed_r} rpm · bad frames ${b.bad_frames}${b.rx_resets ? ` · rx resets ${b.rx_resets}` : ''}</div>
       ${extra}
       ${problems.map((p) => `<div><b>${p}</b></div>`).join('')}
     </div>`;
@@ -537,6 +537,8 @@ const TUNING = [
   ['kd', 'kd', 'per deg/s²', 0, 2, 0.01, 'damping; noisy, keep small'],
   ['ks', 'ks', 'torque', 0, 'torque', 1, 'static friction: torque that just gets it moving'],
   ['kv', 'kv', 'per deg/s', 0, 5, 0.01, 'torque per deg/s needed to keep moving'],
+  ['ka', 'ka', 'per deg/s²', 0, 2, 0.01, 'torque per deg/s² to speed up / slow down the platform'],
+  ['ks_blend', 'ks fade-in', 'deg/s', 0.1, 10, 0.1, 'ks builds up from standstill to this speed: higher = softer start'],
   ['torque_max', 'torque max', 'torque', 0, 'torque', 1, 'output limit'],
   ['Speed measurement'],
   ['vel_bw', 'bandwidth', 'Hz', 0.5, 'vel_bw', 0.5, 'higher = less lag, more noise'],

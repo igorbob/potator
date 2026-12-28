@@ -21,7 +21,7 @@
 //   {"type":"move","by":deg}                       relative angle move
 //   {"type":"zero"}                                the current angle becomes 0
 //   {"type":"wheels_relearn"}                      forget the learned wheel ratios
-//   {"type":"tuning","kp":..,"ki":..,"kd":..,"ks":..,"kv":..,"torque_max":..,"vel_bw":..,
+//   {"type":"tuning","kp":..,"ki":..,"kd":..,"ks":..,"kv":..,"ka":..,"ks_blend":..,"torque_max":..,"vel_bw":..,
 //            "max_speed":..,"accel":..,"brake_decel":..,"pos_kp":..,"pos_tol":..,"trip_speed":..}
 //   {"type":"tuning_defaults"}
 //   {"type":"program","delay_s":s,"duration_s":s,"speed":dps,"cycles":n,"autostart":bool}

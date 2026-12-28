@@ -64,7 +64,42 @@ uint32_t lastStatusMs = 0;
 uint32_t lastRatioCheckMs = 0;
 bool settingsDirty = false;    // changed, not yet written to flash
 uint32_t settingsChangedMs = 0;
-const char* resetReason = "";
+char resetReason[96] = "";      // why the controller last restarted, for the web UI
+
+// Breadcrumbs: where loop() is, kept in RTC memory that survives a watchdog reset, so the
+// web UI can tell where the controller hung (there is no USB while the platform spins).
+enum class Stage : uint32_t {
+  Setup, Poll, Commands, Sensor, Odometry, Motion, SendTorque, Telemetry, Status, Ratios,
+  Settings, Leds, Net, Web, BetweenLoops
+};
+const char* stageName(Stage s) {
+  switch (s) {
+    case Stage::Setup: return "setup";
+    case Stage::Poll: return "reading the hoverboards";
+    case Stage::Commands: return "handling a command";
+    case Stage::Sensor: return "reading the angle sensor";
+    case Stage::Odometry: return "odometry";
+    case Stage::Motion: return "motion control";
+    case Stage::SendTorque: return "sending torque";
+    case Stage::Telemetry: return "sending telemetry";
+    case Stage::Status: return "sending status";
+    case Stage::Ratios: return "saving wheel ratios";
+    case Stage::Settings: return "saving settings";
+    case Stage::Leds: return "LEDs";
+    case Stage::Net: return "Wi-Fi";
+    case Stage::Web: return "web server";
+    case Stage::BetweenLoops: return "between loops (another task)";
+  }
+  return "?";
+}
+constexpr uint32_t CRUMB_MAGIC = 0x524F5441;  // "ROTA"
+RTC_NOINIT_ATTR uint32_t crumbMagic;
+RTC_NOINIT_ATTR uint32_t crumbStage;
+RTC_NOINIT_ATTR uint32_t crumbMs;
+inline void crumb(Stage s) {
+  crumbStage = static_cast<uint32_t>(s);
+  crumbMs = millis();
+}
 
 double platformPosition() { return odometry.position() - activeSettings.zeroOffset; }
 
@@ -88,8 +123,8 @@ const char* resetReasonName(esp_reset_reason_t r) {
     case ESP_RST_EXT: return "reset pin";
     case ESP_RST_SW: return "restart";
     case ESP_RST_PANIC: return "crash";
-    case ESP_RST_INT_WDT:
-    case ESP_RST_TASK_WDT:
+    case ESP_RST_INT_WDT: return "interrupt watchdog";
+    case ESP_RST_TASK_WDT: return "task watchdog";
     case ESP_RST_WDT: return "watchdog";
     case ESP_RST_BROWNOUT: return "brownout";
     case ESP_RST_DEEPSLEEP: return "deep sleep";
@@ -290,9 +325,12 @@ void applyOdometry(uint32_t now) {
 }
 
 void controlStep(uint32_t nowMs, float dt) {
+  crumb(Stage::Sensor);
   sensor.update(nowMs, dt);
+  crumb(Stage::Odometry);
   odometry.update(odometryInput(nowMs, dt));
   applyOdometry(nowMs);
+  crumb(Stage::Motion);
 
   const Motion::Input in{nowMs,           dt, platformPosition(), odometry.velocity(),
                          odometry.ok(),   anyBoardConnected(nowMs), odometry.blocked()};
@@ -305,6 +343,7 @@ void controlStep(uint32_t nowMs, float dt) {
   if (motion.paused() != wasPaused) {
     Serial.println(motion.paused() ? "[main] no hoverboard connected: paused" : "[main] resumed");
   }
+  crumb(Stage::SendTorque);
   for (auto* hb : boards) hb->sendTorque(torque);
 }
 
@@ -367,6 +406,9 @@ void scheduleControlStep() {
 
 void setup() {
   Serial.begin(config::DEBUG_BAUD);
+  // Never wait for a USB host: with none attached (the platform spins), a debug print must not
+  // hold up the control loop.
+  Serial.setTxTimeoutMs(0);
 
   const uint32_t start = millis();
   for (auto* hb : boards) hb->begin(start);
@@ -376,7 +418,15 @@ void setup() {
   const int ledPins[] = {config::HB1_LED, config::HB2_LED};
   status_led::begin(ledPins, NUM_BOARDS);
 
-  resetReason = resetReasonName(esp_reset_reason());
+  const esp_reset_reason_t why = esp_reset_reason();
+  snprintf(resetReason, sizeof(resetReason), "%s", resetReasonName(why));
+  const bool watchdog = why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT || why == ESP_RST_WDT;
+  if (watchdog && crumbMagic == CRUMB_MAGIC && crumbStage <= (uint32_t)Stage::BetweenLoops) {
+    snprintf(resetReason, sizeof(resetReason), "%s (last in: %s, at %.1f s)", resetReasonName(why),
+             stageName(static_cast<Stage>(crumbStage)), crumbMs / 1000.0);
+  }
+  crumbMagic = CRUMB_MAGIC;
+  crumb(Stage::Setup);
   Serial.printf("\n[main] Rotato starting (last reset: %s)\n", resetReason);
 
   if (!LittleFS.begin(/*formatOnFail=*/false)) {
@@ -411,8 +461,10 @@ void setup() {
 void loop() {
   const uint32_t now = millis();
 
+  crumb(Stage::Poll);
   for (auto* hb : boards) hb->poll(now);
 
+  crumb(Stage::Commands);
   Command cmd;
   while (commands::pop(cmd)) handleCommand(cmd, now);
 
@@ -421,10 +473,12 @@ void loop() {
   if (web::hasClients()) {
     if (now - lastTelemetryMs >= config::TELEMETRY_INTERVAL_MS) {
       lastTelemetryMs = now;
+      crumb(Stage::Telemetry);
       web::sendTelemetry(view(), now);
     }
     if (now - lastStatusMs >= config::STATUS_BROADCAST_INTERVAL_MS) {
       lastStatusMs = now;
+      crumb(Stage::Status);
       web::sendStatus(view(), now);
       timing = {};
     }
@@ -432,16 +486,22 @@ void loop() {
 
   if (now - lastRatioCheckMs >= config::STATUS_BROADCAST_INTERVAL_MS) {
     lastRatioCheckMs = now;
+    crumb(Stage::Ratios);
     saveWheelRatiosIfDue(now);
   }
 
   if (settingsDirty && now - settingsChangedMs >= config::SETTINGS_SAVE_DELAY_MS) {
     settingsDirty = false;
+    crumb(Stage::Settings);
     Serial.println(settings::save(activeSettings) ? "[main] settings saved"
                                                   : "[main] settings save FAILED");
   }
 
+  crumb(Stage::Leds);
   updateLeds(now);
+  crumb(Stage::Net);
   net::loop(now);
+  crumb(Stage::Web);
   web::loop();
+  crumb(Stage::BetweenLoops);
 }
