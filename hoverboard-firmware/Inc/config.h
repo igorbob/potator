@@ -265,6 +265,11 @@
 
 
 
+// ############################### BUZZER ENABLE / DISABLE ###############################
+#define BUZZER_ENABLED              // If enabled the buzzer will buzz, otherwise not.
+// ########################### END OF BUZZER ENABLE / DISABLE ############################
+
+
 // ################################# VARIANT_ADC SETTINGS ############################
 #ifdef VARIANT_ADC
 /* CONTROL VIA TWO POTENTIOMETERS
