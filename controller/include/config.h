@@ -13,8 +13,8 @@
 namespace config {
 
 // ---------------------------------------------------------------- pins
-// Hoverboard 1 -> Serial1, hoverboard 2 -> Serial2. Each connects to the RIGHT sensor-board
-// cable of its mainboard (USART3 in hoverboard-firmware/). Never connect the red 15 V wire.
+// Hoverboard 1 -> Serial1, hoverboard 2 -> Serial2. Each connects to the LEFT sensor-board
+// cable of its mainboard (USART2 in hoverboard-firmware/). Never connect the red 15 V wire.
 constexpr int HB1_TX  = 9;
 constexpr int HB1_RX  = 10;
 constexpr int HB1_LED = 11;
@@ -37,7 +37,7 @@ constexpr int STATUS_RGB_PIN = RGB_BUILTIN;
 constexpr uint32_t DEBUG_BAUD = 115200;
 
 // Hoverboard UART baud rates, tried in this order until valid feedback frames arrive.
-// hoverboard-firmware/ is built with 115200 (USART3_BAUD); an earlier build used 460800.
+// hoverboard-firmware/ is built with 115200 (USART2_BAUD); an earlier build used 460800.
 constexpr uint32_t HOVER_BAUDS[] = {115200, 460800};
 constexpr uint32_t HOVER_BAUD_PROBE_MS  = 400;  // listen this long before trying the next rate
 constexpr uint32_t HOVER_LINK_TIMEOUT_MS = 500; // no valid feedback for this long = disconnected

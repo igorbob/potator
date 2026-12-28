@@ -24,7 +24,7 @@ Older versions (the Arduino sketch, the single-file PlatformIO build) are in the
 | AS5600 SDA / SCL    | 13 / 12 |
 | Status RGB (WS2812) | `RGB_BUILTIN` |
 
-Each hoverboard is connected through the **right** sensor-board cable of its mainboard (USART3):
+Each hoverboard is connected through the **left** sensor-board cable of its mainboard (USART2):
 GND, TX and RX only. Never connect the red 15 V wire.
 
 The platform axis carries a slip ring, so the magnet sits on a rod next to it, driven 1:1 by a
@@ -224,8 +224,8 @@ Upstream hoverboard-firmware-hack-FOC with these settings in
 | Setting | Value | Why |
 |---|---|---|
 | variant | `VARIANT_USART` | controlled over serial |
-| input / feedback | `CONTROL_SERIAL_USART3`, `FEEDBACK_SERIAL_USART3` | right sensor-board cable |
-| `USART3_BAUD` | 115200 | the controller also accepts 460800 |
+| input / feedback | `CONTROL_SERIAL_USART2`, `FEEDBACK_SERIAL_USART2` | left sensor-board cable |
+| `USART2_BAUD` | 115200 | the controller also accepts 460800 |
 | `TANK_STEERING` | on | each command value drives one wheel, no mixing |
 | `CTRL_MOD_REQ` | `TRQ_MODE` | the controller closes the speed/angle loop itself |
 | battery beeps / power-off | off | powered from two 36 V supplies |
