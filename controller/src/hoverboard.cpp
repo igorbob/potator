@@ -1,8 +1,11 @@
 #include "hoverboard.h"
 
 #include "config.h"
+#include "crash_log.h"
 
 namespace {
+// Breadcrumbs for crash_log: 0xB<board digit><step>, e.g. 0xB12 = HB1 reading a byte.
+enum Step : uint32_t { Available = 1, Read = 2, Flush = 3, Parse = 4, Baud = 5, Write = 6, Idle = 0xF };
 // The board tick rate is measured over this long (arrival times jitter by ~1 ms).
 constexpr uint32_t TICK_RATE_WINDOW_US = 10000000;
 constexpr size_t NUM_BAUDS = sizeof(config::HOVER_BAUDS) / sizeof(config::HOVER_BAUDS[0]);
@@ -33,9 +36,15 @@ void Hoverboard::setBaudIndex(size_t index, uint32_t now) {
   parser_.reset();
 }
 
+void Hoverboard::crumb(uint32_t step) const {
+  crash_log::setDetail(0xB00u | static_cast<uint32_t>(name_[2] & 0xF) << 4 | step);
+}
+
 void Hoverboard::sendTorque(int16_t torque) {
   const auto f = hoverboard_protocol::makeCommand(torque, -torque);
+  crumb(Write);
   port_.write(reinterpret_cast<const uint8_t*>(&f), sizeof(f));
+  crumb(Idle);
 }
 
 void Hoverboard::takeCounts(const Feedback& fb, uint32_t arrivalUs) {
@@ -96,16 +105,20 @@ void Hoverboard::poll(uint32_t now) {
   // Read only what is there now, so this can never spin: the UART driver has been seen to
   // report bytes available that read() then can't return (after a receive buffer overflow),
   // which hung the controller until the watchdog reset it.
+  crumb(Available);
   int pending = port_.available();
   while (pending-- > 0) {
+    crumb(Read);
     const int c = port_.read();
     if (c < 0) {
       // The driver's count is out of step with its buffer: clear it and start over.
       rxResets_++;
+      crumb(Flush);
       port_.flush(false);
       parser_.reset();
       break;
     }
+    crumb(Parse);
     if (!parser_.push(static_cast<uint8_t>(c))) continue;
 
     goodFrames_++;
@@ -122,8 +135,10 @@ void Hoverboard::poll(uint32_t now) {
   // No valid feedback at this rate for a while: try the next one. (Once disconnected, the
   // last frame is always older than the probe time, so only the time at this rate counts.)
   if (NUM_BAUDS > 1 && !connected(now) && now - baudSetMs_ > config::HOVER_BAUD_PROBE_MS) {
+    crumb(Baud);
     setBaudIndex(baudIndex_ + 1, now);
   }
+  crumb(Idle);
 }
 
 uint32_t Hoverboard::feedbackAgeUs(uint32_t nowUs) const {

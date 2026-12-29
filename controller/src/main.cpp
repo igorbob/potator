@@ -26,6 +26,7 @@
 #include "angle_sensor.h"
 #include "commands.h"
 #include "config.h"
+#include "crash_log.h"
 #include "hoverboard.h"
 #include "motion.h"
 #include "net.h"
@@ -65,6 +66,7 @@ uint32_t lastRatioCheckMs = 0;
 bool settingsDirty = false;    // changed, not yet written to flash
 uint32_t settingsChangedMs = 0;
 char resetReason[96] = "";      // why the controller last restarted, for the web UI
+char crashInfo[256] = "";       // where it crashed (crash_log), for the web UI
 
 // Breadcrumbs: where loop() is, kept in RTC memory that survives a watchdog reset, so the
 // web UI can tell where the controller hung (there is no USB while the platform spins).
@@ -429,6 +431,9 @@ void setup() {
   }
   crumbMagic = CRUMB_MAGIC;
   crumb(Stage::Setup);
+  crash_log::begin();
+  crash_log::format(crashInfo, sizeof(crashInfo));
+  crash_log::setDetail(0);
   Serial.printf("\n[main] Rotato starting (last reset: %s)\n", resetReason);
 
   if (!LittleFS.begin(/*formatOnFail=*/false)) {

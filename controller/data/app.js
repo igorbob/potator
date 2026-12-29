@@ -362,7 +362,9 @@ function renderStatus(st) {
 
   $('wifi').textContent = st.wifi + (st.rssi ? ` (${st.rssi} dBm)` : '');
   $('uptime').textContent = fmtDuration(st.uptime_s);
-  $('reset-reason').textContent = st.reset_reason;
+  $('reset-reason').innerHTML = st.crash
+    ? `${st.reset_reason} · <a href="/crash" target="_blank">crash details</a>`
+    : st.reset_reason;
   // Control steps should come every 5 ms; a slow main loop shows up here first.
   $('loop-timing').textContent = `max ${fmt(st.loop.max_gap_ms, 1)} ms` +
     (st.loop.late_steps ? ` · ${st.loop.late_steps} late` : '');

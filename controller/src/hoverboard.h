@@ -59,6 +59,7 @@ class Hoverboard {
 
  private:
   void setBaudIndex(size_t index, uint32_t now);
+  void crumb(uint32_t step) const;
   void takeCounts(const Feedback& fb, uint32_t arrivalUs);
 
   HardwareSerial& port_;

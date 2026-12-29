@@ -5,6 +5,10 @@
 #include <ESPAsyncWebServer.h>
 #include <ElegantOTA.h>
 #include <esp_core_dump.h>
+
+#include <esp_ota_ops.h>
+
+#include "crash_log.h"
 #include <esp_partition.h>
 #include <LittleFS.h>
 
@@ -207,8 +211,14 @@ void begin() {
   // Last crash (watchdog or panic), from the core dump the ESP-IDF keeps in flash: summary as
   // text, and the raw dump for esp-coredump. There is no USB while the platform spins.
   server.on("/crash", HTTP_GET, [](AsyncWebServerRequest* req) {
+    // Our own record first (crash_log.h): it is there even when the core dump is not.
+    static char rec[256];
+    crash_log::format(rec, sizeof(rec));
+    static char sha[65];
+    esp_ota_get_app_elf_sha256(sha, sizeof(sha));
+    String head = String("last crash: ") + rec + "\nrunning firmware elf sha256: " + sha + "\n";
     if (esp_core_dump_image_check() != ESP_OK) {
-      req->send(200, "text/plain", "no core dump stored\n");
+      req->send(200, "text/plain", head + "no core dump stored\n");
       return;
     }
     static esp_core_dump_summary_t sum;  // ~200 bytes; not on the async task's stack
@@ -216,9 +226,9 @@ void begin() {
       req->send(500, "text/plain", "core dump stored, but its summary could not be read\n");
       return;
     }
-    String out;
-    out.reserve(512);
-    out += "task: ";
+    String out = head;
+    out.reserve(768);
+    out += "core dump task: ";
     out += sum.exc_task;
     out += "\npc: 0x" + String(sum.exc_pc, HEX);
     out += "\ncause: " + String(sum.ex_info.exc_cause);
@@ -395,6 +405,7 @@ void sendStatus(const View& v, uint32_t now) {
 
   doc["uptime_s"] = now / 1000;
   doc["reset_reason"] = v.resetReason;
+  if (crash_log::valid()) doc["crash"] = true;
   doc["wifi"] = net::stateName();
   doc["rssi"] = net::rssi();
   sendJson(doc);
