@@ -9,16 +9,23 @@
 //   command   -> start(0xABCD) cmd1 cmd2 checksum
 //   feedback  <- start(0xABCD) cmd1 cmd2 speedR speedL batVoltage boardTemp cmdLed checksum
 //                (upstream firmware)
-//   extended  <- start(0xABCE) cmd1 cmd2 speedR speedL hallR hallL currR currL batVoltage
-//                boardTemp motorErr status checksum
+//   extended  <- start(0xABCF) cmd1 cmd2 speedR speedL hallR hallL currR currL batVoltage
+//                boardTemp motorErr status tick edgeAgeR edgeAgeL checksum
 //                (hoverboard-firmware/ with FEEDBACK_EXTENDED: SerialFeedbackExt in main.c)
+//   extended without edge times <- start(0xABCE): the same up to status (earlier firmware)
 // With TANK_STEERING, cmd1 drives the left wheel and cmd2 the right wheel. The board sends
-// feedback every 10 ms on its own. Both feedback kinds are accepted, so boards can be
+// feedback every 10 ms on its own. All feedback kinds are accepted, so boards can be
 // reflashed one at a time.
 namespace hoverboard_protocol {
 
 constexpr uint16_t START_FRAME = 0xABCD;
-constexpr uint16_t START_FRAME_EXT = 0xABCE;
+constexpr uint16_t START_FRAME_EXT_V1 = 0xABCE;  // without edge times
+constexpr uint16_t START_FRAME_EXT = 0xABCF;
+
+// The board's tick: one motor interrupt (PWM_FREQ in the firmware's config.h).
+constexpr float BOARD_TICK_HZ = 16000.0f;
+constexpr uint16_t EDGE_AGE_UNKNOWN = 0xFFFF;  // no edge yet, or longer ago than a uint16 of ticks
+constexpr uint8_t HALL_POS_UNKNOWN = 7;
 
 // Hall edges per wheel turn: 15 pole pairs x 6 edges.
 constexpr int HALL_EDGES_PER_WHEEL_REV = 90;
@@ -42,6 +49,23 @@ struct __attribute__((packed)) FeedbackFrame {
   uint16_t checksum;
 };
 
+struct __attribute__((packed)) FeedbackFrameExtV1 {
+  uint16_t start;
+  int16_t cmd1;
+  int16_t cmd2;
+  int16_t speedR;
+  int16_t speedL;
+  uint16_t hallR;
+  uint16_t hallL;
+  int16_t currR;
+  int16_t currL;
+  int16_t batVoltage;
+  int16_t boardTemp;
+  uint16_t motorErr;
+  uint16_t status;
+  uint16_t checksum;
+};
+
 struct __attribute__((packed)) FeedbackFrameExt {
   uint16_t start;
   int16_t cmd1;
@@ -55,7 +79,11 @@ struct __attribute__((packed)) FeedbackFrameExt {
   int16_t batVoltage;  // volts * 100
   int16_t boardTemp;   // degC * 10
   uint16_t motorErr;   // low byte left error code, high byte right
-  uint16_t status;     // bit 0 motors enabled, bit 1 command timeout; high byte hall errors
+  uint16_t status;     // bit 0 motors enabled, bit 1 command timeout, bits 2-4 left hall
+                       // position (0..5, 7 unknown), bits 5-7 right; high byte hall errors
+  uint16_t tick;       // board ticks (BOARD_TICK_HZ), wrapping, when the frame was filled
+  uint16_t edgeAgeR;   // ticks since the wheel's last counted hall edge (EDGE_AGE_UNKNOWN)
+  uint16_t edgeAgeL;
   uint16_t checksum;
 };
 
@@ -79,6 +107,14 @@ struct Feedback {
   bool motorsEnabled = false;
   bool commandTimeout = false;  // the board hears no valid commands
   uint8_t hallErrors = 0;       // invalid hall states / skipped steps, wrapping
+
+  // Only in extended frames with edge times:
+  bool edgeTimes = false;
+  uint16_t tick = 0;                       // board ticks, wrapping
+  uint16_t edgeAgeR = EDGE_AGE_UNKNOWN;    // ticks
+  uint16_t edgeAgeL = EDGE_AGE_UNKNOWN;
+  uint8_t hallPosR = HALL_POS_UNKNOWN;
+  uint8_t hallPosL = HALL_POS_UNKNOWN;
 };
 
 CommandFrame makeCommand(int16_t cmd1, int16_t cmd2);
@@ -96,7 +132,7 @@ inline int16_t counterDelta(uint16_t now, uint16_t prev) {
   return static_cast<int16_t>(static_cast<uint16_t>(now - prev));
 }
 
-// Byte-wise feedback frame receiver for both frame kinds. Resynchronises on every start
+// Byte-wise feedback frame receiver for all frame kinds. Resynchronises on every start
 // word, so a lost or corrupted byte costs at most one frame.
 class FeedbackParser {
  public:
@@ -114,6 +150,7 @@ class FeedbackParser {
 
   union {
     FeedbackFrame legacy;
+    FeedbackFrameExtV1 extV1;
     FeedbackFrameExt ext;
     uint8_t bytes[sizeof(FeedbackFrameExt)];
   } rx_{};

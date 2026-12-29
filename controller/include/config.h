@@ -138,6 +138,8 @@ constexpr uint8_t ODO_MIN_WHEELS = 2;
 constexpr uint32_t ODO_WHEEL_MAX_AGE_MS = 100;
 // Upper bound for the wheel speed estimator bandwidth (wheel counts are coarse: ~1.2 deg).
 constexpr float ODO_MAX_BANDWIDTH_HZ = 3.0f;
+// The same while all wheels in use are timed (boards that send edge times: HallTiming).
+constexpr float ODO_MAX_BANDWIDTH_TIMED_HZ = 6.0f;
 
 // Blocked: over the last ODO_BLOCKED_WINDOW_DEG of wheel travel, the wheels turned
 // ODO_BLOCKED_DEG while the sensor followed less than ODO_STUCK_SHARE of that (after 7-8 deg

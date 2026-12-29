@@ -345,11 +345,12 @@
   // #define SUPPORT_BUTTONS_RIGHT      // use right sensor board cable for button inputs. Disable DEBUG_SERIAL_USART3!
 
   // ---- Rotato (rotating platform) additions
-  // Extended feedback frame (start word 0xABCE instead of 0xABCD) with a hall-edge counter per
-  // wheel, DC currents, motor error codes and status bits. See SerialFeedbackExt in main.c; the
-  // controller (controller/src/hoverboard_protocol.h) accepts both frames.
+  // Extended feedback frame (start word 0xABCF instead of 0xABCD) with a hall-edge counter per
+  // wheel, the time since each wheel's last edge, DC currents, motor error codes and status
+  // bits. See SerialFeedbackExt in main.c; the controller (controller/src/hoverboard_protocol.h)
+  // accepts this, the earlier extended frame (0xABCE, without edge times) and the upstream one.
   #define FEEDBACK_EXTENDED
-  #define SERIAL_START_FRAME_EXT  0xABCE
+  #define SERIAL_START_FRAME_EXT  0xABCF
   // Beep while no valid serial command arrives (upstream: 3 beeps, repeating). The board LED
   // blinks instead, so a missing controller is still visible on the board.
   #define SERIAL_TIMEOUT_BEEP     0

@@ -85,6 +85,17 @@ static int16_t offsetdcr    = 2000;
 volatile uint16_t hallCntL   = 0;
 volatile uint16_t hallCntR   = 0;
 volatile uint8_t  hallErrCnt = 0;       // invalid hall states or skipped steps, both wheels (wraps)
+// Edge timing: hallTick counts motor interrupts (PWM_FREQ, 62.5 us) from power-on; each wheel
+// keeps the tick of its last counted edge, so the receiver can time the edges exactly and
+// tell where the wheel is between two counts. hallPos*: position in the commutation sequence
+// (0..5, 7 = not known yet).
+volatile uint32_t hallTick      = 0;
+volatile uint32_t hallEdgeTickL = 0;
+volatile uint32_t hallEdgeTickR = 0;
+volatile uint8_t  hallEdgeSeenL = 0;    // 1 once an edge was counted (the edge tick is valid)
+volatile uint8_t  hallEdgeSeenR = 0;
+volatile uint8_t  hallPosL      = 7;
+volatile uint8_t  hallPosR      = 7;
 
 typedef struct {
   uint8_t prevHall;                     // last hall state seen
@@ -97,7 +108,9 @@ static HallTracker hallTrackR = {0, -1};
 // (and direction convention) as vec_hallToPos in the motor model.
 static const int8_t hallToPos[8] = { -1, 2, 0, 1, 4, 3, 5, -1 };
 
-static inline void countHall(HallTracker *t, uint8_t hall, volatile uint16_t *cnt) {
+static inline void countHall(HallTracker *t, uint8_t hall, volatile uint16_t *cnt,
+                             volatile uint32_t *edgeTick, volatile uint8_t *edgeSeen,
+                             volatile uint8_t *posOut) {
   if (hall == t->prevHall) return;      // nothing changed (the usual case at 16 kHz)
   t->prevHall = hall;
   const int8_t pos = hallToPos[hall];
@@ -113,10 +126,15 @@ static inline void countHall(HallTracker *t, uint8_t hall, volatile uint16_t *cn
       hallErrCnt++;
     } else {
       if (d == 2 || d == -2) hallErrCnt++;  // one edge missed, direction still clear
-      *cnt += (uint16_t)d;              // d == 0 after a glitch through an invalid state
+      if (d != 0) {                     // d == 0 after a glitch through an invalid state
+        *cnt += (uint16_t)d;
+        *edgeTick = hallTick;
+        *edgeSeen = 1;
+      }
     }
   }
   t->prevPos = pos;
+  *posOut = (uint8_t)pos;
 }
 #endif
 
@@ -129,6 +147,9 @@ static int32_t batVoltageFixdt  = (400 * BAT_CELLS * BAT_CALIB_ADC) / BAT_CALIB_
 void DMA1_Channel1_IRQHandler(void) {
 
   DMA1->IFCR = DMA_IFCR_CTCIF1;
+  #ifdef FEEDBACK_EXTENDED
+  hallTick++;
+  #endif
   // HAL_GPIO_WritePin(LED_PORT, LED_PIN, 1);
   // HAL_GPIO_TogglePin(LED_PORT, LED_PIN);
 
@@ -219,7 +240,8 @@ void DMA1_Channel1_IRQHandler(void) {
     uint8_t hall_vl = !(LEFT_HALL_V_PORT->IDR & LEFT_HALL_V_PIN);
     uint8_t hall_wl = !(LEFT_HALL_W_PORT->IDR & LEFT_HALL_W_PIN);
     #ifdef FEEDBACK_EXTENDED
-    countHall(&hallTrackL, (uint8_t)(hall_ul << 2 | hall_vl << 1 | hall_wl), &hallCntL);
+    countHall(&hallTrackL, (uint8_t)(hall_ul << 2 | hall_vl << 1 | hall_wl), &hallCntL,
+              &hallEdgeTickL, &hallEdgeSeenL, &hallPosL);
     #endif
 
     /* Set motor inputs here */
@@ -260,7 +282,8 @@ void DMA1_Channel1_IRQHandler(void) {
     uint8_t hall_vr = !(RIGHT_HALL_V_PORT->IDR & RIGHT_HALL_V_PIN);
     uint8_t hall_wr = !(RIGHT_HALL_W_PORT->IDR & RIGHT_HALL_W_PIN);
     #ifdef FEEDBACK_EXTENDED
-    countHall(&hallTrackR, (uint8_t)(hall_ur << 2 | hall_vr << 1 | hall_wr), &hallCntR);
+    countHall(&hallTrackR, (uint8_t)(hall_ur << 2 | hall_vr << 1 | hall_wr), &hallCntR,
+              &hallEdgeTickR, &hallEdgeSeenR, &hallPosR);
     #endif
 
     /* Set motor inputs here */

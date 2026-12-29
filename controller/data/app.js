@@ -387,7 +387,10 @@ function renderBoard(b) {
   }
   const cls = !b.connected ? 'bad' : problems.length ? 'warn' : 'ok';
   const extra = b.extended
-    ? `<div>current L ${fmt(b.current_l, 2)} / R ${fmt(b.current_r, 2)} A · hall errors ${b.hall_errors}</div>`
+    ? `<div>current L ${fmt(b.current_l, 2)} / R ${fmt(b.current_r, 2)} A · hall errors ${b.hall_errors}</div>
+       <div>${b.edge_times
+         ? `hall edges timed${b.tick_hz ? ` · board clock ${(b.tick_hz / 1000).toFixed(2)} kHz` : ''}`
+         : 'hall edges not timed (older hoverboard-firmware/)'}</div>`
     : (b.connected ? '<div>upstream firmware: no wheel counts (flash hoverboard-firmware/)</div>' : '');
   return `
     <div class="board ${cls}">
@@ -427,7 +430,7 @@ function renderPosition(p) {
     <div class="name">Position from ${p.source === 'none' ? 'NOTHING' : p.source === 'sensor' ? 'the angle sensor' : 'the wheels'}
       ${p.blocked ? ' · BLOCKED' : ''}</div>
     <div>belt slips ${p.belt_slips}${p.belt_slips ? ` (last ${fmt(p.last_correction, 1)}°)` : ''} ·
-      blocked ${p.blocked_events}× · wheel speed ${fmt(p.wheel_speed, 1)} deg/s</div>
+      blocked ${p.blocked_events}× · wheel speed ${fmt(p.wheel_speed, 1)} deg/s${p.wheels_timed ? ' (timed)' : ''}</div>
     ${p.event ? `<div>last: ${p.event} (${fmtDuration(p.event_age_s)} ago)</div>` : ''}
     <table class="wheels">
       <tr><th>wheel</th><th>deg/count</th><th>off by</th><th>slips</th></tr>

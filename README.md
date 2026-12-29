@@ -147,6 +147,12 @@ The magnet is not required. Without it, every mode runs on the wheels:
   diameter differs from 16.5 cm. Once the magnet has taught them, the learned ratios are used.
 - Nothing notices a blocked platform or wheels slipping on the base. Wheels that slip on their
   own are still outvoted by the others.
+- Speed comes from the wheels too. A hall edge is ~1.2° of platform, too coarse on its own for a
+  steady slow speed. The boards therefore also send when each wheel's last edge happened, timed
+  to 62.5 µs. From that, the controller works out where each wheel is between two edges
+  ([hall_timing.h](controller/src/hall_timing.h)), and the speed estimate can be quicker (up
+  to 6 Hz instead of 3 Hz). The Position box shows `wheel speed … (timed)` when all wheels in
+  use are timed. Boards with older firmware still work, with the coarse speed.
 - If the sensor turns up later, angles become absolute again. A target the platform is holding
   stays where it is on the platform.
 
@@ -246,15 +252,27 @@ Upstream hoverboard-firmware-hack-FOC with these settings in
 Rotato changes in the code (all behind these settings, so the other variants build as upstream):
 - [Src/bldc.c](hoverboard-firmware/Src/bldc.c): a hall-edge counter per wheel, counted in the
   16 kHz motor interrupt. Signed, so it counts back when the wheel turns back. A skipped or
-  invalid hall state counts as a hall error.
-- [Src/main.c](hoverboard-firmware/Src/main.c): an extended feedback frame (start word `0xABCE`,
-  28 bytes, every 10 ms) with the hall counters, DC currents, motor error codes, whether the motors
-  are enabled, the serial timeout flag and the hall error count. The board LED is steady while
-  commands arrive and blinks without them.
+  invalid hall state counts as a hall error. The interrupt also keeps a tick count (62.5 µs), and
+  each wheel stores the tick of its last counted edge.
+- [Src/main.c](hoverboard-firmware/Src/main.c): an extended feedback frame (start word `0xABCF`,
+  34 bytes, every 10 ms) with:
+  - the hall counters, and per wheel the time since its last edge and its hall position;
+  - the board tick;
+  - DC currents and motor error codes;
+  - whether the motors are enabled, the serial timeout flag and the hall error count.
 
-The controller accepts both frames, so the boards can be flashed one at a time; the Status card
-shows `upstream firmware` for a board that still sends the old one. Motor errors (hall sensor
-cable, motor blocked) and hall errors show there too.
+  At 115200 baud the frame uses 30% of the link. The board LED is steady while commands arrive and
+  blinks without them.
+
+The controller accepts all three frames, so the boards can be flashed one at a time:
+- the upstream frame;
+- the current one;
+- the earlier extended frame (`0xABCE`, 28 bytes, without edge times).
+
+The Status card shows `upstream firmware` or `hall edges not timed` for a board that still sends
+an older frame. It shows `board clock … kHz` once it has measured a timed board's tick against its
+own clock; it should read about 16.00. Motor errors (hall sensor cable, motor blocked) and hall
+errors show there too.
 
 The board itself smooths incoming commands (`DEFAULT_RATE`, `DEFAULT_FILTER`: about 50 ms). That
 delay is part of what the speed loop has to cope with.

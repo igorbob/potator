@@ -355,6 +355,8 @@ void sendStatus(const View& v, uint32_t now) {
       o["enabled"] = fb.motorsEnabled;
       o["cmd_timeout"] = fb.commandTimeout;
       o["hall_errors"] = fb.hallErrors;
+      o["edge_times"] = fb.edgeTimes;
+      if (fb.edgeTimes) o["tick_hz"] = static_cast<int>(lroundf(hb.tickRate()));
     }
   }
 
@@ -369,6 +371,7 @@ void sendStatus(const View& v, uint32_t now) {
   pos["blocked"] = odo.blocked();
   pos["blocked_events"] = odo.blockedEvents();
   pos["wheel_speed"] = rounded(odo.wheelVelocity(), 2);
+  pos["wheels_timed"] = odo.timed();
   if (v.odoEvent[0] != '\0') {
     pos["event"] = v.odoEvent;
     pos["event_age_s"] = (now - v.odoEventMs) / 1000;

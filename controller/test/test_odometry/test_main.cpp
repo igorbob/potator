@@ -10,6 +10,7 @@
 #include <unity.h>
 
 #include "config.h"
+#include "hall_timing.h"
 #include "odometry.h"
 #include "tracking_observer.h"
 
@@ -643,6 +644,93 @@ void test_stored_ratios_are_checked() {
   TEST_ASSERT_FALSE(odo.wheel(0).calibrated);
 }
 
+
+// ---------------------------------------------------------------- timed hall edges
+
+namespace {
+
+// Spread (standard deviation) of the wheel speed estimate at a steady 10 deg/s without the
+// sensor, the boards sending edge times (timed) or not. The boards stamp edges on their 62.5
+// us tick and send a frame every 10 ms; the wheels' counts step at different moments.
+double wheelSpeedSpread(bool timed, size_t timedBoards = 2) {
+  constexpr double SUB = 0.0001;
+  constexpr double TICK = 1.0 / 16000.0;
+  Odometry odo;
+  odo.setBandwidth(10.0f);  // capped
+  HallTiming ht[4];
+  const double v = 10.0;
+  double angle = 0.0, t = 0.0;
+  int32_t count[4], sent[4];
+  double edgeTick[4], sampleT = 0.0;
+  for (int i = 0; i < 4; i++) {
+    count[i] = sent[i] = (int32_t)floor((angle + 0.3 * i) / TRUE_RATIO[i]);
+    edgeTick[i] = -1.0;
+  }
+  double sum = 0.0, sum2 = 0.0;
+  int n = 0;
+  for (int step = 0; step < 4000; step++) {  // 20 s
+    for (int j = 0; j < 50; j++) {
+      angle += v * SUB;
+      t += SUB;
+      for (int i = 0; i < 4; i++) {
+        const int32_t c = (int32_t)floor((angle + 0.3 * i) / TRUE_RATIO[i]);
+        if (c != count[i]) {
+          count[i] = c;
+          edgeTick[i] = floor(t / TICK);
+        }
+      }
+    }
+    if (step % 2 == 0) {
+      const double tick = floor(t / TICK);
+      sampleT = tick * TICK;
+      for (int i = 0; i < 4; i++) {
+        sent[i] = count[i];
+        ht[i].update(sent[i], sampleT, edgeTick[i] < 0 ? -1.0 : (tick - edgeTick[i]) * TICK);
+      }
+    }
+    Odometry::Input in;
+    in.nowMs = 1000 + (uint32_t)(t * 1000);
+    in.dt = DT;
+    for (int i = 0; i < 4; i++) {
+      in.wheels[i].valid = true;
+      in.wheels[i].count = sent[i];
+      in.wheels[i].ageS = (float)(t - sampleT);
+      in.wheels[i].timed = timed && (size_t)(i / 2) < timedBoards;
+      in.wheels[i].frac = ht[i].fraction(t);
+    }
+    odo.update(in);
+    if (t > 10.0) {
+      const double e = odo.velocity() - v;
+      sum += e;
+      sum2 += e * e;
+      n++;
+    }
+  }
+  TEST_ASSERT_TRUE(odo.source() == Odometry::Source::Wheels);
+  TEST_ASSERT_EQUAL(timed && timedBoards == 2, odo.timed());
+  const double mean = sum / n;
+  return sqrt(sum2 / n - mean * mean);
+}
+
+}  // namespace
+
+void test_timed_edges_steady_the_wheel_speed_at_low_speed() {
+  const double coarse = wheelSpeedSpread(false);
+  const double timed = wheelSpeedSpread(true);
+  // Counts alone: ~1.2 deg steps, the speed swings by most of a deg/s. Timed: steady (the
+  // speed estimate may even be quicker, ODO_MAX_BANDWIDTH_TIMED_HZ).
+  TEST_ASSERT_GREATER_THAN_FLOAT(0.5f, (float)coarse);
+  TEST_ASSERT_LESS_THAN_FLOAT(0.05f, (float)timed);
+}
+
+void test_one_board_untimed_uses_the_slow_estimate() {
+  // A board with older firmware: its wheels are moved on by the speed, as before, and the
+  // speed estimate stays at the bandwidth for coarse counts. Still no worse than all coarse.
+  const double mixed = wheelSpeedSpread(true, 1);
+  const double coarse = wheelSpeedSpread(false);
+  TEST_ASSERT_LESS_THAN_FLOAT((float)(coarse * 1.1), (float)mixed);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_nominal_ratio_from_geometry);
@@ -674,5 +762,7 @@ int main() {
   RUN_TEST(test_one_board_jumping_on_the_wheels_is_left_out);
   RUN_TEST(test_board_reconnect_with_restarted_counters);
   RUN_TEST(test_stored_ratios_are_checked);
+  RUN_TEST(test_timed_edges_steady_the_wheel_speed_at_low_speed);
+  RUN_TEST(test_one_board_untimed_uses_the_slow_estimate);
   return UNITY_END();
 }

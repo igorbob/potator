@@ -47,6 +47,10 @@ class Odometry {
     bool valid = false;  // board connected, extended feedback, recent
     int32_t count = 0;   // hall edges, continuous while valid
     float ageS = 0.0f;   // how old the count is
+    // The board times its hall edges (HallTiming): frac is where the wheel is now between
+    // count and count + 1 (about). Without, the count is moved on by the speed over ageS.
+    bool timed = false;
+    float frac = 0.0f;
   };
 
   struct Input {
@@ -71,6 +75,8 @@ class Odometry {
   // First guess for the ratio, from the geometry in config.h (unsigned).
   static float nominalRatio();
 
+  // Bandwidth of the wheel speed estimate; capped at ODO_MAX_BANDWIDTH_HZ, or at
+  // ODO_MAX_BANDWIDTH_TIMED_HZ while all the wheels in use are timed.
   void setBandwidth(float hz);
   // Stored ratios (0 = not known). Implausible values are ignored.
   void setRatios(const float ratios[NUM_WHEELS]);
@@ -110,6 +116,8 @@ class Odometry {
   double returnGap() const { return returnGap_; }
   uint32_t blockedEvents() const { return blockedEvents_; }
   size_t activeWheels() const { return activeCount_; }
+  // All the wheels in use are timed (and there is at least one).
+  bool timed() const { return timed_; }
   float wheelVelocity() const { return observer_.velocity(); }
   WheelInfo wheel(size_t i) const;
 
@@ -166,6 +174,9 @@ class Odometry {
 
   Wheel wheels_[NUM_WHEELS];
   size_t activeCount_ = 0;
+  bool timed_ = false;
+  float bandwidthHz_ = 0.0f;   // asked for
+  float observerHz_ = -1.0f;   // in use
   bool nominal_ = false;      // wheels without a learned ratio are used, at the nominal one
   bool usedNominal_ = false;  // ... and were, since running on the wheels
 

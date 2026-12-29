@@ -40,7 +40,31 @@ FeedbackFrameExt sampleExt() {
   f.batVoltage = 3598;
   f.boardTemp = 301;
   f.motorErr = 0x0400;  // right motor: error 4
-  f.status = 0x0301;    // enabled, no timeout, 3 hall errors
+  // enabled, no timeout, left hall position 4, right 2, 3 hall errors
+  f.status = 0x0301 | (4 << 2) | (2 << 5);
+  f.tick = 61000;
+  f.edgeAgeR = 1234;
+  f.edgeAgeL = EDGE_AGE_UNKNOWN;
+  f.checksum = checksumOf(f);
+  return f;
+}
+
+// The extended frame of earlier firmware, without edge times.
+FeedbackFrameExtV1 sampleExtV1() {
+  FeedbackFrameExtV1 f;
+  f.start = START_FRAME_EXT_V1;
+  f.cmd1 = 200;
+  f.cmd2 = -200;
+  f.speedR = 40;
+  f.speedL = -41;
+  f.hallR = 65530;
+  f.hallL = 12;
+  f.currR = 250;
+  f.currL = -310;
+  f.batVoltage = 3598;
+  f.boardTemp = 301;
+  f.motorErr = 0x0400;
+  f.status = 0x0301;
   f.checksum = checksumOf(f);
   return f;
 }
@@ -65,7 +89,8 @@ int pushFrame(FeedbackParser& p, const Frame& f) {
 void test_frame_sizes_match_the_firmware() {
   TEST_ASSERT_EQUAL(8, sizeof(CommandFrame));
   TEST_ASSERT_EQUAL(18, sizeof(FeedbackFrame));
-  TEST_ASSERT_EQUAL(28, sizeof(FeedbackFrameExt));  // SerialFeedbackExt in main.c
+  TEST_ASSERT_EQUAL(34, sizeof(FeedbackFrameExt));  // SerialFeedbackExt in main.c
+  TEST_ASSERT_EQUAL(28, sizeof(FeedbackFrameExtV1));  // the earlier firmware's
 }
 
 void test_command_encoding() {
@@ -119,6 +144,26 @@ void test_parses_an_extended_frame() {
   TEST_ASSERT_TRUE(f.motorsEnabled);
   TEST_ASSERT_FALSE(f.commandTimeout);
   TEST_ASSERT_EQUAL_UINT8(3, f.hallErrors);
+  TEST_ASSERT_TRUE(f.edgeTimes);
+  TEST_ASSERT_EQUAL_UINT16(61000, f.tick);
+  TEST_ASSERT_EQUAL_UINT16(1234, f.edgeAgeR);
+  TEST_ASSERT_EQUAL_UINT16(EDGE_AGE_UNKNOWN, f.edgeAgeL);
+  TEST_ASSERT_EQUAL_UINT8(4, f.hallPosL);
+  TEST_ASSERT_EQUAL_UINT8(2, f.hallPosR);
+}
+
+void test_parses_an_extended_frame_without_edge_times() {
+  FeedbackParser p;
+  TEST_ASSERT_EQUAL(1, pushFrame(p, sampleExtV1()));
+  const Feedback& f = p.feedback();
+  TEST_ASSERT_TRUE(f.extended);
+  TEST_ASSERT_FALSE(f.edgeTimes);
+  TEST_ASSERT_EQUAL_UINT16(65530, f.hallR);
+  TEST_ASSERT_EQUAL_INT16(-310, f.currL);
+  TEST_ASSERT_EQUAL_UINT8(4, f.errR);
+  TEST_ASSERT_EQUAL_UINT8(3, f.hallErrors);
+  TEST_ASSERT_EQUAL_UINT16(EDGE_AGE_UNKNOWN, f.edgeAgeR);
+  TEST_ASSERT_EQUAL_UINT8(HALL_POS_UNKNOWN, f.hallPosL);
 }
 
 void test_mixed_frame_kinds() {
@@ -126,10 +171,14 @@ void test_mixed_frame_kinds() {
   FeedbackParser p;
   TEST_ASSERT_EQUAL(1, pushFrame(p, sampleFeedback()));
   TEST_ASSERT_FALSE(p.feedback().extended);
-  TEST_ASSERT_EQUAL(1, pushFrame(p, sampleExt()));
+  TEST_ASSERT_EQUAL(1, pushFrame(p, sampleExtV1()));
   TEST_ASSERT_TRUE(p.feedback().extended);
+  TEST_ASSERT_FALSE(p.feedback().edgeTimes);
+  TEST_ASSERT_EQUAL(1, pushFrame(p, sampleExt()));
+  TEST_ASSERT_TRUE(p.feedback().edgeTimes);
   TEST_ASSERT_EQUAL(1, pushFrame(p, sampleFeedback()));
   TEST_ASSERT_FALSE(p.feedback().extended);
+  TEST_ASSERT_FALSE(p.feedback().edgeTimes);
   TEST_ASSERT_EQUAL_UINT32(0, p.badFrames());
 }
 
@@ -173,6 +222,7 @@ int main() {
   RUN_TEST(test_rejects_a_bad_checksum);
   RUN_TEST(test_skips_garbage_and_resyncs_mid_frame);
   RUN_TEST(test_parses_an_extended_frame);
+  RUN_TEST(test_parses_an_extended_frame_without_edge_times);
   RUN_TEST(test_mixed_frame_kinds);
   RUN_TEST(test_rejects_a_bad_extended_checksum);
   RUN_TEST(test_counter_delta_wraps);

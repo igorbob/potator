@@ -149,14 +149,31 @@ typedef struct{
   int16_t   batVoltage;     // [V * 100]
   int16_t   boardTemp;      // [degC * 10]
   uint16_t  motorErr;       // low byte: left z_errCode, high byte: right z_errCode
-  uint16_t  status;         // bit 0: motors enabled, bit 1: serial command timeout; high byte: hall error count
+  uint16_t  status;         // bit 0: motors enabled, bit 1: serial command timeout,
+                            // bits 2-4: left hall position (0..5, 7 = not known), bits 5-7: right;
+                            // high byte: hall error count
+  uint16_t  tick;           // motor interrupts (PWM_FREQ, 62.5 us), wrapping, when the frame was filled
+  uint16_t  edgeAgeR;       // ticks since the last counted hall edge, 0xFFFF = none, or longer ago
+  uint16_t  edgeAgeL;
   uint16_t  checksum;
 } SerialFeedbackExt;
-typedef char SerialFeedbackExt_must_be_28_bytes[(sizeof(SerialFeedbackExt) == 28) ? 1 : -1];
+typedef char SerialFeedbackExt_must_be_34_bytes[(sizeof(SerialFeedbackExt) == 34) ? 1 : -1];
 static SerialFeedbackExt FeedbackExt;
 extern volatile uint16_t hallCntL;
 extern volatile uint16_t hallCntR;
 extern volatile uint8_t  hallErrCnt;
+extern volatile uint32_t hallTick;
+extern volatile uint32_t hallEdgeTickL;
+extern volatile uint32_t hallEdgeTickR;
+extern volatile uint8_t  hallEdgeSeenL;
+extern volatile uint8_t  hallEdgeSeenR;
+extern volatile uint8_t  hallPosL;
+extern volatile uint8_t  hallPosR;
+
+static uint16_t edgeAge(uint32_t tick, uint32_t edgeTick, uint8_t seen) {
+  const uint32_t age = tick - edgeTick;
+  return (!seen || age >= 0xFFFF) ? 0xFFFF : (uint16_t)age;
+}
 
 static uint16_t checksumWords(const uint16_t *words, uint16_t count) {
   uint16_t sum = 0;
@@ -545,19 +562,32 @@ int main(void) {
     // ####### FEEDBACK SERIAL OUT #######
     #if defined(FEEDBACK_EXTENDED) && (defined(FEEDBACK_SERIAL_USART2) || defined(FEEDBACK_SERIAL_USART3))
       if (main_loop_counter % 2 == 0) {    // Send data periodically every 10 ms
+        // The motor interrupt updates the hall state: take one consistent snapshot of it.
+        __disable_irq();
+        const uint16_t cntR  = hallCntR,      cntL  = hallCntL;
+        const uint32_t tick  = hallTick;
+        const uint32_t edgeR = hallEdgeTickR, edgeL = hallEdgeTickL;
+        const uint8_t  seenR = hallEdgeSeenR, seenL = hallEdgeSeenL;
+        const uint8_t  posR  = hallPosR,      posL  = hallPosL;
+        __enable_irq();
+
         FeedbackExt.start       = (uint16_t)SERIAL_START_FRAME_EXT;
         FeedbackExt.cmd1        = (int16_t)input1[inIdx].cmd;
         FeedbackExt.cmd2        = (int16_t)input2[inIdx].cmd;
         FeedbackExt.speedR_meas = (int16_t)rtY_Right.n_mot;
         FeedbackExt.speedL_meas = (int16_t)rtY_Left.n_mot;
-        FeedbackExt.hallCntR    = hallCntR;
-        FeedbackExt.hallCntL    = hallCntL;
+        FeedbackExt.hallCntR    = cntR;
+        FeedbackExt.hallCntL    = cntL;
         FeedbackExt.currR       = right_dc_curr;
         FeedbackExt.currL       = left_dc_curr;
         FeedbackExt.batVoltage  = (int16_t)batVoltageCalib;
         FeedbackExt.boardTemp   = (int16_t)board_temp_deg_c;
         FeedbackExt.motorErr    = (uint16_t)(rtY_Left.z_errCode | (rtY_Right.z_errCode << 8));
-        FeedbackExt.status      = (uint16_t)((enable ? 1 : 0) | (timeoutFlgSerial ? 2 : 0) | (hallErrCnt << 8));
+        FeedbackExt.status      = (uint16_t)((enable ? 1 : 0) | (timeoutFlgSerial ? 2 : 0) |
+                                             ((posL & 7) << 2) | ((posR & 7) << 5) | (hallErrCnt << 8));
+        FeedbackExt.tick        = (uint16_t)tick;
+        FeedbackExt.edgeAgeR    = edgeAge(tick, edgeR, seenR);
+        FeedbackExt.edgeAgeL    = edgeAge(tick, edgeL, seenL);
         FeedbackExt.checksum    = checksumWords((const uint16_t *)&FeedbackExt, sizeof(FeedbackExt) / 2 - 1);
 
         #if defined(FEEDBACK_SERIAL_USART2)

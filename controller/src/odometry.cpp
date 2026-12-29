@@ -67,7 +67,8 @@ float Odometry::nominalRatio() {
 }
 
 void Odometry::setBandwidth(float hz) {
-  observer_.setBandwidth(std::min(hz, config::ODO_MAX_BANDWIDTH_HZ));
+  bandwidthHz_ = hz;
+  observerHz_ = -1.0f;  // set in the next step
 }
 
 void Odometry::setRatios(const float ratios[NUM_WHEELS]) {
@@ -181,6 +182,7 @@ void Odometry::countWheels(const Input& in) {
   nominal_ = (!in.sensorOk || source_ == Source::Wheels) && learned < config::ODO_MIN_WHEELS;
 
   activeCount_ = 0;
+  size_t timedCount = 0;
   for (size_t i = 0; i < NUM_WHEELS; i++) {
     Wheel& w = wheels_[i];
     const WheelInput& wi = in.wheels[i];
@@ -201,13 +203,26 @@ void Odometry::countWheels(const Input& in) {
     const int32_t dc = wi.count - w.prevCount;
     w.prevCount = wi.count;
     w.pos += usedRatio(i) * dc;
-    // The count is ageS old: move it on to the present at the wheels' own speed.
-    const double now = w.pos + (consensusValid_ ? observer_.velocity() : 0.0f) * wi.ageS;
+    // Timed: where the edge times put the wheel now. Otherwise the count is ageS old: move it
+    // on to the present at the wheels' own speed. (The offset between the two ways is taken
+    // up by the wheel's anchor, like any other.)
+    const double between = wi.timed ? usedRatio(i) * wi.frac
+                                     : (consensusValid_ ? observer_.velocity() : 0.0f) * wi.ageS;
+    const double now = w.pos + between;
     w.dNow = w.fresh ? 0.0 : now - w.now;
     w.now = now;
     w.active = w.calibrated || nominal_;
     activeCount_ += w.active;
+    timedCount += w.active && wi.timed;
     if (w.active && !w.calibrated && source_ == Source::Wheels) usedNominal_ = true;
+  }
+
+  timed_ = activeCount_ > 0 && timedCount == activeCount_;
+  const float hz = std::min(bandwidthHz_, timed_ ? config::ODO_MAX_BANDWIDTH_TIMED_HZ
+                                                 : config::ODO_MAX_BANDWIDTH_HZ);
+  if (hz != observerHz_) {
+    observerHz_ = hz;
+    observer_.setBandwidth(hz);
   }
 }
 

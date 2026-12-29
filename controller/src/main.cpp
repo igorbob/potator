@@ -263,6 +263,8 @@ Odometry::Input odometryInput(uint32_t nowMs, float dt) {
       w.valid = valid;
       w.count = hb.wheelCount(static_cast<Hoverboard::Side>(side));
       w.ageS = ageUs / 1e6f;
+      w.timed = hb.wheelsTimed();
+      if (w.timed) w.frac = hb.wheelFraction(static_cast<Hoverboard::Side>(side), nowUs);
     }
   }
   return in;
